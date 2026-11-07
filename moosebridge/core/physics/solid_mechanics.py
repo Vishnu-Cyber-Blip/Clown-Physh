@@ -1,0 +1,138 @@
+"""Quasi-static small-strain linear elasticity.
+
+The action path and objects here were confirmed against the pinned solver:
+``Physics/SolidMechanics/QuasiStatic`` (the modern path; ``Modules/TensorMechanics/Master``
+still exists as the legacy alias), ``ComputeIsotropicElasticityTensor`` and
+``ComputeLinearElasticStress``.
+
+One trap worth knowing, because it costs a confusing error otherwise:
+``displacements`` is required by **both** the common ``CommonSolidMechanicsAction`` and
+each ``QuasiStaticSolidMechanicsPhysics`` subblock. Supplying it on only one of the two
+fails. Emitting it in ``[GlobalParams]`` satisfies both at once, and is also what feeds
+any other object that needs the displacement list.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Sequence
+
+from ..study import Study, material_value
+from .base import PhysicsPlugin, check_boundaries, check_required_groups
+
+#: Displacement variable names by dimension.
+_DISPLACEMENTS = ("disp_x", "disp_y", "disp_z")
+
+
+class SolidMechanics(PhysicsPlugin):
+    """Static stress analysis via the QuasiStatic solid mechanics action."""
+
+    name = "solid_mechanics"
+
+    DEFAULT_STRAIN = "SMALL"
+    DEFAULT_OUTPUT = ("vonmises_stress",)
+
+    def displacements(self, dim: int) -> List[str]:
+        return list(_DISPLACEMENTS[:dim])
+
+    def fields(self) -> List[str]:
+        """Solution variables. Dimension comes from the study, so default to 3D here."""
+        return self.displacements(int(self.settings.get("dim", 3)))
+
+    def required_groups(self) -> Sequence[str]:
+        """Boundaries this physics needs by name, when the study names them.
+
+        As with heat transfer, Phase 1 studies normally leave this empty and rely on
+        :meth:`validate`; named groups become meaningful in Phase 2 (decision D5).
+        """
+        return tuple(self.settings.get("boundaries", ()))
+
+    def to_hit(self, study: Study) -> Dict[str, Any]:
+        material = study.material(self.settings.get("material"))
+        disps = self.displacements(study.dim)
+        action = str(self.settings.get("action_name", "all"))
+
+        action_params: Dict[str, Any] = {
+            "strain": str(self.settings.get("strain", self.DEFAULT_STRAIN)),
+            "add_variables": True,
+            "generate_output": list(
+                self.settings.get("generate_output", self.DEFAULT_OUTPUT)
+            ),
+        }
+        if "block" in material:
+            action_params["block"] = material["block"]
+
+        elasticity: Dict[str, Any] = {
+            "type": "ComputeIsotropicElasticityTensor",
+            "youngs_modulus": material_value(material, "youngs_modulus"),
+            "poissons_ratio": material_value(material, "poissons_ratio"),
+        }
+        stress: Dict[str, Any] = {"type": "ComputeLinearElasticStress"}
+        if "block" in material:
+            elasticity["block"] = material["block"]
+            stress["block"] = material["block"]
+
+        return {
+            # Satisfies the common action and the subblock in one place — see module docs.
+            "GlobalParams": {"displacements": disps},
+            "Physics": {"SolidMechanics": {"QuasiStatic": {action: action_params}}},
+            "Materials": {
+                f"{material['name']}_elasticity": elasticity,
+                f"{material['name']}_stress": stress,
+            },
+        }
+
+    def validate(self, study: Study) -> List[str]:
+        problems: List[str] = []
+        disps = self.displacements(study.dim)
+
+        executioner = str(study.executioner.get("type", ""))
+        if executioner != "Steady":
+            problems.append(
+                f"executioner type is '{executioner}', but {self.name} supports only "
+                "'Steady' in Phase 1. Dynamics needs the "
+                "Physics/SolidMechanics/Dynamic action and inertia terms, which are not "
+                "implemented here."
+            )
+
+        strain = str(self.settings.get("strain", self.DEFAULT_STRAIN))
+        if strain not in ("SMALL", "FINITE"):
+            problems.append(
+                f"strain is '{strain}'; the QuasiStatic action accepts only SMALL or FINITE"
+            )
+
+        try:
+            material = study.material(self.settings.get("material"))
+        except Exception as exc:  # StudyError, surfaced as a validation problem
+            problems.append(str(exc))
+        else:
+            try:
+                if material_value(material, "youngs_modulus") <= 0.0:
+                    problems.append(
+                        f"material '{material['name']}' has youngs_modulus <= 0"
+                    )
+            except Exception as exc:
+                problems.append(str(exc))
+            try:
+                nu = material_value(material, "poissons_ratio")
+                if not -1.0 < nu < 0.5:
+                    problems.append(
+                        f"material '{material['name']}' has poissons_ratio {nu}, outside "
+                        "the physically admissible range (-1, 0.5)"
+                    )
+            except Exception as exc:
+                problems.append(str(exc))
+
+        own_bcs = [bc for bc in study.bcs if bc.get("variable") in disps]
+        constrained = {
+            bc["variable"] for bc in own_bcs if bc.get("type") == "dirichlet"
+        }
+        missing = [d for d in disps if d not in constrained]
+        if missing:
+            problems.append(
+                "no Dirichlet constraint on " + ", ".join(missing) + "; the body is free "
+                "to translate and the stiffness matrix is singular"
+            )
+
+        problems.extend(check_boundaries(study, own_bcs))
+        problems.extend(check_required_groups(study, self.required_groups()))
+        return problems

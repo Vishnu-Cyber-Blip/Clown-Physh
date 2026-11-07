@@ -1,0 +1,313 @@
+"""Build and render MOOSE input (CLAUDE.md sections 2.3, 3, 7).
+
+Section 2.3 forbids hand-concatenating input strings and calls for a tested HIT writer
+plus Jinja2 templates. Decision D2 rules out ``pyhit`` on the host, so this is the
+pure-Python route. There is exactly **one** path from data to text::
+
+    Study + PhysicsPlugin.to_hit()  ->  HitBlock tree  ->  Jinja2  ->  case.i
+             (nested mappings)          (one data model)   (only emitter)
+
+* Plugins return nested mappings and never rendered text, as ``physics/base.py`` requires.
+* This module owns the single data model and is the only place that assembles it.
+* All text comes from ``templates/`` — nothing here writes HIT syntax by hand.
+
+The generated file is verified against the pinned solver's own parser by
+``inputgen/verify.py``, satisfying section 2.3's round-trip requirement.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from .. import study as _study
+from ..study import Study
+
+TEMPLATE_DIR = Path(__file__).with_name("templates")
+
+#: Blocks are emitted in this order. MOOSE does not care, but a stable order keeps
+#: generated files diffable and makes the expected-output fixtures meaningful.
+BLOCK_ORDER = (
+    "GlobalParams",
+    "Mesh",
+    "Variables",
+    "AuxVariables",
+    "ICs",
+    "Kernels",
+    "AuxKernels",
+    "Physics",
+    "Materials",
+    "BCs",
+    "Executioner",
+    "Postprocessors",
+    "Outputs",
+)
+
+#: Tool-agnostic BC kinds (study.schema.json) mapped to framework objects.
+BC_TYPES = {"dirichlet": "DirichletBC", "neumann": "NeumannBC"}
+
+
+class InputGenError(ValueError):
+    """The study cannot be turned into valid input."""
+
+
+@dataclass
+class HitBlock:
+    """One HIT block: ``[name] ... []``.
+
+    ``params`` preserves insertion order (dicts are ordered), which is what gives the
+    rendered file a stable layout.
+    """
+
+    name: str
+    params: Dict[str, Any] = field(default_factory=dict)
+    children: List["HitBlock"] = field(default_factory=list)
+    comment: str = ""
+
+    def child(self, name: str) -> Optional["HitBlock"]:
+        for block in self.children:
+            if block.name == name:
+                return block
+        return None
+
+    def add(self, block: "HitBlock") -> "HitBlock":
+        self.children.append(block)
+        return block
+
+
+# -- mapping -> HitBlock ------------------------------------------------------------
+
+
+def block_from_mapping(name: str, mapping: Mapping[str, Any]) -> HitBlock:
+    """Convert a nested mapping into a block tree.
+
+    The rule is simply: a mapping value becomes a child block, anything else becomes a
+    parameter. That is the whole contract plugins code against.
+    """
+    block = HitBlock(name)
+    for key, value in mapping.items():
+        if isinstance(value, Mapping):
+            block.children.append(block_from_mapping(key, value))
+        else:
+            block.params[key] = value
+    return block
+
+
+def merge_mappings(target: Dict[str, Any], incoming: Mapping[str, Any], origin: str) -> None:
+    """Deep-merge *incoming* into *target*, refusing to silently overwrite.
+
+    Two plugins may both contribute to ``[Materials]``; neither may redefine the other's
+    parameter to a different value. A conflict is a study configuration error, and failing
+    loudly here is far better than emitting input that quietly means something else.
+    """
+    for key, value in incoming.items():
+        if key in target and isinstance(target[key], dict) and isinstance(value, Mapping):
+            merge_mappings(target[key], value, origin)
+        elif key in target and target[key] != value:
+            raise InputGenError(
+                f"{origin} redefines '{key}': {target[key]!r} -> {value!r}. "
+                "Two physics plugins disagree about the same block."
+            )
+        else:
+            target[key] = dict(value) if isinstance(value, Mapping) else value
+
+
+# -- building the tree --------------------------------------------------------------
+
+
+def _mesh_blocks(study: Study) -> Dict[str, Any]:
+    mesh = dict(study.mesh)
+    kind = mesh.pop("type", "generated")
+    if kind != "generated":
+        raise InputGenError(
+            f"mesh type '{kind}' is not supported in Phase 1. Only MOOSE's built-in "
+            "GeneratedMesh is, per decision D5; MED-sourced meshes arrive in Phase 2."
+        )
+    return {"Mesh": {"type": "GeneratedMesh", **mesh}}
+
+
+def _bc_blocks(study: Study) -> Dict[str, Any]:
+    bcs: Dict[str, Any] = {}
+    for bc in study.bcs:
+        kind = bc.get("type")
+        if kind not in BC_TYPES:
+            raise InputGenError(
+                f"BC '{bc.get('name')}' has unknown type '{kind}'; "
+                f"expected one of {sorted(BC_TYPES)}"
+            )
+        params: Dict[str, Any] = {
+            "type": BC_TYPES[kind],
+            "variable": bc["variable"],
+            "boundary": bc["boundary"],
+        }
+        if "value" in bc:
+            params["value"] = bc["value"]
+        bcs[bc["name"]] = params
+    return {"BCs": bcs} if bcs else {}
+
+
+def _named_list_blocks(entries: Sequence[Mapping[str, Any]], block: str) -> Dict[str, Any]:
+    """Turn ``[{name, type, ...}, ...]`` into ``{block: {name: {type, ...}}}``.
+
+    Used for the MOOSE-verbatim sections (postprocessors), where study.json keys pass
+    straight through to HIT.
+    """
+    out: Dict[str, Any] = {}
+    for entry in entries:
+        params = {k: v for k, v in entry.items() if k != "name"}
+        out[entry["name"]] = params
+    return {block: out} if out else {}
+
+
+def build(study: Study, plugins: Iterable[Any]) -> HitBlock:
+    """Assemble the whole input as a block tree.
+
+    *plugins* are already-instantiated :class:`~moosebridge.core.physics.base.PhysicsPlugin`
+    objects matching ``study.physics``.
+    """
+    tree: Dict[str, Any] = {}
+    merge_mappings(tree, _mesh_blocks(study), "mesh")
+
+    for plugin in plugins:
+        problems = plugin.validate(study)
+        if problems:
+            joined = "\n  - ".join(problems)
+            raise InputGenError(f"physics '{plugin.name}' rejected the study:\n  - {joined}")
+        contribution = plugin.to_hit(study)
+        if not isinstance(contribution, Mapping):
+            raise InputGenError(
+                f"physics '{plugin.name}'.to_hit() returned {type(contribution).__name__}; "
+                "it must return nested mappings, never rendered text (physics/base.py)."
+            )
+        merge_mappings(tree, contribution, f"physics '{plugin.name}'")
+
+    merge_mappings(tree, _bc_blocks(study), "bcs")
+
+    if study.executioner:
+        merge_mappings(tree, {"Executioner": dict(study.executioner)}, "executioner")
+    merge_mappings(
+        tree, _named_list_blocks(study.postprocessors, "Postprocessors"), "postprocessors"
+    )
+    if study.outputs:
+        merge_mappings(tree, {"Outputs": dict(study.outputs)}, "outputs")
+
+    root = HitBlock("")
+    for name in _ordered(tree):
+        root.children.append(block_from_mapping(name, tree[name]))
+    return root
+
+
+def _ordered(tree: Mapping[str, Any]) -> List[str]:
+    known = [name for name in BLOCK_ORDER if name in tree]
+    extra = sorted(set(tree) - set(BLOCK_ORDER))
+    return known + extra
+
+
+# -- rendering ----------------------------------------------------------------------
+
+
+def format_value(value: Any) -> str:
+    """Format one parameter value as HIT.
+
+    Quoting matters: a multi-valued parameter must be quoted or HIT reads only the first
+    token. Lists are space-joined and quoted; a scalar is quoted when it contains
+    whitespace or is empty. Floats use ``repr`` so they round-trip exactly.
+    """
+    if isinstance(value, (list, tuple)):
+        return '"' + " ".join(_scalar(item) for item in value) + '"'
+    text = _scalar(value)
+    if text == "" or any(char.isspace() for char in text):
+        return f'"{text}"'
+    return text
+
+
+def _scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, int):
+        return str(value)
+    return str(value)
+
+
+def _environment():
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+    env = Environment(
+        loader=FileSystemLoader(str(TEMPLATE_DIR)),
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+    )
+    env.filters["hit_value"] = format_value
+    return env
+
+
+def header_lines(study: Study, version: str) -> List[str]:
+    """The header comment section 7 requires on every generated file."""
+    stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [
+        f"Generated by moosebridge {version} - do not edit by hand.",
+        f"study:      {study.name}",
+        f"study hash: {study.study_hash()}",
+        f"generated:  {stamp}",
+        f"units:      {study.units}",
+    ]
+
+
+def render(
+    root: HitBlock,
+    header: Sequence[str],
+    overrides: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Render a block tree to HIT text.
+
+    *overrides* maps a top-level block name to pre-rendered text, for the per-physics
+    template hook (``PhysicsPlugin.hit_template``). Ordering still belongs to this module;
+    Jinja2 remains the only thing that emits text.
+    """
+    template = _environment().get_template("input.i.jinja")
+    return template.render(
+        header=list(header),
+        blocks=root.children,
+        overrides=dict(overrides or {}),
+    )
+
+
+def generate(study: Study, plugins: Iterable[Any], version: str) -> str:
+    """Study to input text, in one call."""
+    plugins = list(plugins)
+    root = build(study, plugins)
+    overrides = _render_overrides(study, plugins)
+    return render(root, header_lines(study, version), overrides)
+
+
+def _render_overrides(study: Study, plugins: Sequence[Any]) -> Dict[str, str]:
+    """Render any per-physics template a plugin asks for (section 2.3's templates/)."""
+    env = _environment()
+    out: Dict[str, str] = {}
+    for plugin in plugins:
+        spec = getattr(plugin, "hit_template", lambda: None)()
+        if not spec:
+            continue
+        block, template_name = spec
+        out[block] = env.get_template(template_name).render(study=study, plugin=plugin)
+    return out
+
+
+def write(study: Study, plugins: Iterable[Any], path: Path, version: str) -> Path:
+    """Generate and write ``case.i``, creating parent directories."""
+    text = generate(study, plugins, version)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # newline="\n": the HIT parser and the container both read this file under Linux, and
+    # .gitattributes forces LF for a reason (docs/operating-notes.md section 4).
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    return path
+
+
+# Re-exported for callers that want to read material properties the same way plugins do.
+material_value = _study.material_value

@@ -1,0 +1,216 @@
+"""The Study model (CLAUDE.md section 3).
+
+One study = one folder (section 2.6)::
+
+    <studies_root>/<study>/
+    ├── study.json
+    ├── input/case.i          generated
+    └── runs/<UTC ts>/        one directory per solve
+
+``dataclasses`` plus a JSON schema, no pydantic (section 2.2). ``jsonschema`` is used when
+importable and skipped with a warning when not, so ``core`` still imports on a bare
+interpreter.
+
+Shape of ``study.json``. Deliberately split in two:
+
+* ``mesh``, ``physics``, ``materials``, ``bcs`` are **tool-agnostic** — they describe the
+  problem, and a physics plugin decides which MOOSE objects realise it. Material values
+  carry their units explicitly (section 7).
+* ``executioner``, ``postprocessors``, ``outputs`` are **MOOSE-verbatim** — their keys are
+  passed through to HIT untouched. Inventing a second vocabulary for them would buy
+  nothing and is exactly what section 5's ``--json`` syntax work will drive directly.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import warnings
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+STUDY_FILENAME = "study.json"
+SCHEMA_PATH = Path(__file__).with_name("schema") / "study.schema.json"
+
+
+class StudyError(ValueError):
+    """study.json is missing, malformed or fails validation."""
+
+
+@dataclass
+class Study:
+    """A complete problem definition, loaded from ``study.json``."""
+
+    name: str
+    units: str = "SI"
+    mesh: Dict[str, Any] = field(default_factory=dict)
+    physics: List[Dict[str, Any]] = field(default_factory=list)
+    materials: List[Dict[str, Any]] = field(default_factory=list)
+    bcs: List[Dict[str, Any]] = field(default_factory=list)
+    executioner: Dict[str, Any] = field(default_factory=dict)
+    postprocessors: List[Dict[str, Any]] = field(default_factory=list)
+    outputs: Dict[str, Any] = field(default_factory=dict)
+
+    #: Folder the study was loaded from. Not serialised, not hashed.
+    directory: Optional[Path] = field(default=None, compare=False, repr=False)
+
+    # -- construction ---------------------------------------------------------------
+
+    @classmethod
+    def load(cls, path: Path, validate: bool = True) -> "Study":
+        """Load from a study folder or a ``study.json`` path."""
+        path = Path(path)
+        json_path = path / STUDY_FILENAME if path.is_dir() else path
+        if not json_path.is_file():
+            raise StudyError(f"no {STUDY_FILENAME} at {json_path}")
+        try:
+            raw = json.loads(json_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise StudyError(f"{json_path} is not valid JSON: {exc}") from exc
+
+        if validate:
+            validate_against_schema(raw)
+
+        known = {f for f in cls.__dataclass_fields__ if f != "directory"}
+        unknown = set(raw) - known
+        if unknown:
+            raise StudyError(
+                f"{json_path}: unknown top-level key(s): {', '.join(sorted(unknown))}"
+            )
+
+        study = cls(**{k: v for k, v in raw.items() if k in known})
+        study.directory = json_path.parent
+        return study
+
+    # -- serialisation --------------------------------------------------------------
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Plain data, without ``directory``."""
+        data = asdict(self)
+        data.pop("directory", None)
+        return data
+
+    def dump(self, path: Optional[Path] = None) -> Path:
+        """Write ``study.json``. Defaults to the folder it was loaded from."""
+        target = Path(path) if path else self.directory
+        if target is None:
+            raise StudyError("no path given and this Study has no directory")
+        json_path = target / STUDY_FILENAME if target.is_dir() else target
+        json_path.write_text(self._canonical_json() + "\n", encoding="utf-8")
+        return json_path
+
+    def _canonical_json(self) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True, indent=2)
+
+    def study_hash(self) -> str:
+        """Short, stable digest of the definition, stamped into the ``.i`` header.
+
+        Hashes the canonical JSON, so key order and whitespace in the file on disk do not
+        change it, and ``directory`` is excluded — the same study staged elsewhere hashes
+        the same.
+        """
+        blob = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+    # -- convenience ----------------------------------------------------------------
+
+    @property
+    def dim(self) -> int:
+        """Spatial dimension, from the mesh descriptor."""
+        return int(self.mesh.get("dim", 3))
+
+    def material(self, name: Optional[str] = None) -> Dict[str, Any]:
+        """One material by name, or the only one when the study has a single material."""
+        if not self.materials:
+            raise StudyError(f"study '{self.name}' defines no materials")
+        if name is None:
+            if len(self.materials) > 1:
+                raise StudyError(
+                    f"study '{self.name}' has {len(self.materials)} materials; name one"
+                )
+            return self.materials[0]
+        for mat in self.materials:
+            if mat.get("name") == name:
+                return mat
+        raise StudyError(f"study '{self.name}' has no material named '{name}'")
+
+    def boundaries(self) -> List[str]:
+        """Every mesh boundary name the BCs refer to.
+
+        These are the names that must exist in the mesh — the section 2.4 contract. In
+        Phase 1 they are ``GeneratedMesh``'s built-in names (decision D5).
+        """
+        seen: List[str] = []
+        for bc in self.bcs:
+            boundary = bc.get("boundary")
+            for item in boundary if isinstance(boundary, list) else [boundary]:
+                if item and item not in seen:
+                    seen.append(item)
+        return seen
+
+
+#: Boundary names MOOSE's GeneratedMesh creates, by dimension. These are the only
+#: boundary names available in Phase 1 (decision D5); real SMESH group names arrive with
+#: the MED converter in Phase 2.
+GENERATED_MESH_BOUNDARIES = {
+    1: ("left", "right"),
+    2: ("left", "right", "bottom", "top"),
+    3: ("left", "right", "bottom", "top", "back", "front"),
+}
+
+
+def generated_mesh_boundaries(dim: int) -> tuple:
+    """Boundary names a ``GeneratedMesh`` of this dimension provides."""
+    try:
+        return GENERATED_MESH_BOUNDARIES[int(dim)]
+    except KeyError:
+        raise StudyError(f"GeneratedMesh dim must be 1, 2 or 3, got {dim!r}") from None
+
+
+def material_value(material: Dict[str, Any], key: str) -> float:
+    """Read a numeric material property, accepting either form.
+
+    Properties are normally ``{"value": 45.0, "units": "W/(m*K)"}`` so the units are
+    explicit in the file (section 7); a bare number is also accepted.
+    """
+    if key not in material:
+        raise StudyError(
+            f"material '{material.get('name', '?')}' has no property '{key}'"
+        )
+    entry = material[key]
+    if isinstance(entry, dict):
+        if "value" not in entry:
+            raise StudyError(
+                f"material '{material.get('name', '?')}' property '{key}' has no 'value'"
+            )
+        return float(entry["value"])
+    return float(entry)
+
+
+def validate_against_schema(raw: Dict[str, Any]) -> None:
+    """Validate against ``schema/study.schema.json`` when ``jsonschema`` is importable.
+
+    Section 2.2 keeps core's dependencies minimal. ``jsonschema`` is packaged for Ubuntu
+    24.04 (``python3-jsonschema``) and so is present in the interpreter SALOME uses, but a
+    bare interpreter without it should still be able to import and run core.
+    """
+    try:
+        import jsonschema
+    except ImportError:
+        warnings.warn(
+            "jsonschema is not importable; study.json structure not validated",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return
+
+    if not SCHEMA_PATH.is_file():
+        raise StudyError(f"schema missing from the package: {SCHEMA_PATH}")
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    try:
+        jsonschema.validate(raw, schema)
+    except jsonschema.ValidationError as exc:
+        location = "/".join(str(p) for p in exc.absolute_path) or "<root>"
+        raise StudyError(f"study.json invalid at {location}: {exc.message}") from exc

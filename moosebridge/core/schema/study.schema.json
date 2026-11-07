@@ -1,0 +1,143 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/salome-moose/moosebridge/study.schema.json",
+  "title": "moosebridge study",
+  "description": "One study = one folder (CLAUDE.md section 2.6). mesh/physics/materials/bcs are tool-agnostic; executioner/postprocessors/outputs are passed through to HIT verbatim.",
+  "type": "object",
+  "required": ["name", "mesh", "physics", "executioner"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "Study identifier. No spaces: it becomes a directory name under the studies root, which must stay space-free (docs/container-contract.md section 3)."
+    },
+    "units": {
+      "type": "string",
+      "const": "SI",
+      "default": "SI",
+      "description": "SI throughout (section 7). Present so the file states it rather than implying it."
+    },
+    "mesh": {
+      "type": "object",
+      "required": ["type", "dim"],
+      "description": "Phase 1 supports only MOOSE's built-in GeneratedMesh (decision D5); MED-sourced meshes arrive in Phase 2.",
+      "properties": {
+        "type": { "type": "string", "enum": ["generated"] },
+        "dim": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "nx": { "type": "integer", "minimum": 1 },
+        "ny": { "type": "integer", "minimum": 1 },
+        "nz": { "type": "integer", "minimum": 1 },
+        "xmin": { "type": "number" },
+        "xmax": { "type": "number" },
+        "ymin": { "type": "number" },
+        "ymax": { "type": "number" },
+        "zmin": { "type": "number" },
+        "zmax": { "type": "number" },
+        "elem_type": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "physics": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One entry per physics. 'type' selects an auto-discovered PhysicsPlugin; remaining keys are that plugin's settings.",
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "materials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "block": {
+            "description": "Mesh block(s) this material applies to. Omit for the whole domain.",
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          }
+        },
+        "additionalProperties": {
+          "description": "A material property: either {value, units} or a bare number.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["value"],
+              "properties": {
+                "value": { "type": "number" },
+                "units": { "type": "string" }
+              },
+              "additionalProperties": false
+            },
+            { "type": "number" },
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        }
+      }
+    },
+    "bcs": {
+      "type": "array",
+      "description": "Boundary conditions. 'boundary' names must exist in the mesh — the section 2.4 contract.",
+      "items": {
+        "type": "object",
+        "required": ["name", "type", "variable", "boundary"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "type": {
+            "type": "string",
+            "enum": ["dirichlet", "neumann"],
+            "description": "Tool-agnostic kind; the writer maps it to DirichletBC / NeumannBC."
+          },
+          "variable": { "type": "string", "minLength": 1 },
+          "boundary": {
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          },
+          "value": { "type": "number" },
+          "units": { "type": "string" }
+        }
+      }
+    },
+    "executioner": {
+      "type": "object",
+      "required": ["type"],
+      "description": "MOOSE-verbatim. Keys go straight into [Executioner].",
+      "properties": {
+        "type": { "type": "string", "minLength": 1 }
+      }
+    },
+    "postprocessors": {
+      "type": "array",
+      "description": "MOOSE-verbatim. Each entry becomes a [Postprocessors/<name>] block; 'name' is the block name and the CSV column.",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "description": "MOOSE-verbatim [Outputs]. 'csv = true' is what results/exodus.py reads back.",
+      "properties": {
+        "exodus": { "type": "boolean" },
+        "csv": { "type": "boolean" }
+      }
+    }
+  }
+}

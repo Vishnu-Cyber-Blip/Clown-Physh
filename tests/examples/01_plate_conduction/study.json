@@ -1,0 +1,60 @@
+{
+  "name": "01_plate_conduction",
+  "units": "SI",
+  "mesh": {
+    "type": "generated",
+    "dim": 2,
+    "nx": 10,
+    "ny": 10,
+    "xmax": 0.1,
+    "ymax": 0.1
+  },
+  "physics": [
+    {
+      "type": "heat_transfer",
+      "variable": "T",
+      "initial_condition": 300.0,
+      "material": "steel"
+    }
+  ],
+  "materials": [
+    {
+      "name": "steel",
+      "thermal_conductivity": { "value": 45.0, "units": "W/(m*K)" },
+      "specific_heat": { "value": 460.0, "units": "J/(kg*K)" },
+      "density": { "value": 7850.0, "units": "kg/m^3" }
+    }
+  ],
+  "bcs": [
+    {
+      "name": "hot",
+      "type": "dirichlet",
+      "variable": "T",
+      "boundary": "left",
+      "value": 500.0,
+      "units": "K"
+    },
+    {
+      "name": "cold",
+      "type": "dirichlet",
+      "variable": "T",
+      "boundary": "right",
+      "value": 300.0,
+      "units": "K"
+    }
+  ],
+  "executioner": {
+    "type": "Steady",
+    "solve_type": "NEWTON",
+    "petsc_options_iname": ["-pc_type"],
+    "petsc_options_value": ["lu"]
+  },
+  "postprocessors": [
+    { "name": "T_max", "type": "NodalExtremeValue", "variable": "T", "value_type": "max" },
+    { "name": "T_min", "type": "NodalExtremeValue", "variable": "T", "value_type": "min" }
+  ],
+  "outputs": {
+    "exodus": true,
+    "csv": true
+  }
+}

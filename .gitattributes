@@ -1,0 +1,16 @@
+# Repo is edited on Windows but consumed inside WSL2 / the MOOSE container.
+# Anything Linux-side reads must stay LF, or MOOSE's HIT parser and shell
+# scripts see stray CR characters.
+* text=auto eol=lf
+
+*.i      text eol=lf
+*.sh     text eol=lf
+*.py     text eol=lf
+*.yml    text eol=lf
+*.json   text eol=lf
+*.md     text eol=lf
+
+# Binary results — never touch line endings.
+*.e      binary
+*.med    binary
+*.vhdx   binary

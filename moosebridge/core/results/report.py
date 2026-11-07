@@ -1,0 +1,162 @@
+"""Summarise a run: final postprocessor values plus what the log says (section 3, 7).
+
+Section 2.7 is the boundary here. This module reports what MOOSE produced — final
+postprocessor values, whether the solve converged, how many steps it took. It does not
+compare against an analytical solution, compute an error norm, or judge whether a number
+is right. MOOSE's results are trusted as-is.
+
+Section 7 also wants the log parsed for progress: the ``Time Step`` and nonlinear residual
+lines are what the Phase 3 UI will tail, so the parser for them lives here rather than in
+the GUI layer.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from .exodus import RunOutputs, ResultsError, final_values, find_outputs
+
+#: " Solve Converged!" / " Solve Did NOT Converge!"
+_CONVERGED = re.compile(r"Solve Converged!")
+_NOT_CONVERGED = re.compile(r"Solve Did NOT Converge!")
+#: "Time Step 3, time = 0.3"
+_TIME_STEP = re.compile(r"^Time Step\s+(\d+)", re.MULTILINE)
+#: " 2 Nonlinear |R| = 1.234e-09"
+_NONLINEAR = re.compile(r"^\s*(\d+)\s+Nonlinear \|R\| = \s*(\S+)", re.MULTILINE)
+_ERROR = re.compile(r"\*\*\* ERROR \*\*\*")
+
+
+@dataclass
+class LogSummary:
+    converged: Optional[bool] = None
+    time_steps: int = 0
+    nonlinear_iterations: Optional[int] = None
+    final_residual: Optional[float] = None
+    had_error: bool = False
+    error_excerpt: str = ""
+
+
+@dataclass
+class RunReport:
+    run_dir: Path
+    outputs: RunOutputs
+    log: LogSummary = field(default_factory=LogSummary)
+    postprocessors: Dict[str, float] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        """True when the solver converged and left results behind."""
+        return bool(self.log.converged) and not self.log.had_error and self.outputs.complete
+
+
+def parse_log(path: Path) -> LogSummary:
+    """Pull convergence and progress out of ``moose.log``.
+
+    ANSI colour codes are stripped first — MOOSE colours "Solve Converged!" green, so a
+    naive match against the raw bytes misses it.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return LogSummary()
+
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+
+    summary = LogSummary()
+    if _NOT_CONVERGED.search(text):
+        summary.converged = False
+    elif _CONVERGED.search(text):
+        summary.converged = True
+
+    steps = _TIME_STEP.findall(text)
+    summary.time_steps = int(steps[-1]) if steps else 0
+
+    nonlinear = _NONLINEAR.findall(text)
+    if nonlinear:
+        summary.nonlinear_iterations = int(nonlinear[-1][0])
+        try:
+            summary.final_residual = float(nonlinear[-1][1])
+        except ValueError:
+            summary.final_residual = None
+
+    if _ERROR.search(text):
+        summary.had_error = True
+        summary.error_excerpt = _error_excerpt(text)
+
+    return summary
+
+
+def _error_excerpt(text: str, lines: int = 6) -> str:
+    """The first few lines after ``*** ERROR ***``, which carry the actual message."""
+    match = _ERROR.search(text)
+    if not match:
+        return ""
+    tail = text[match.end() :].splitlines()
+    useful = [line.rstrip() for line in tail if line.strip()][:lines]
+    return "\n".join(useful)
+
+
+def summarise(run_dir: Path) -> RunReport:
+    """Inventory, log summary and final postprocessor values for one run."""
+    run_dir = Path(run_dir)
+    outputs = find_outputs(run_dir)
+    report = RunReport(run_dir=run_dir, outputs=outputs)
+
+    if outputs.log is not None:
+        report.log = parse_log(outputs.log)
+
+    try:
+        report.postprocessors = final_values(run_dir)
+    except ResultsError:
+        # A failed run has no CSV. The log summary is what the caller needs then.
+        report.postprocessors = {}
+
+    return report
+
+
+def format_report(report: RunReport) -> str:
+    """A short plain-text summary for the CLI."""
+    lines: List[str] = []
+    status = (
+        "converged"
+        if report.log.converged
+        else "DID NOT CONVERGE"
+        if report.log.converged is False
+        else "unknown"
+    )
+    lines.append(f"run:    {report.run_dir}")
+    lines.append(f"solve:  {status}")
+
+    if report.log.nonlinear_iterations is not None:
+        detail = f"  nonlinear iterations: {report.log.nonlinear_iterations}"
+        if report.log.final_residual is not None:
+            detail += f", final |R| = {report.log.final_residual:.3e}"
+        lines.append(detail)
+    if report.log.time_steps:
+        lines.append(f"  time steps: {report.log.time_steps}")
+
+    if report.outputs.exodus is not None:
+        lines.append(f"exodus: {report.outputs.exodus.name}  (open in ParaVis)")
+    for path in report.outputs.csv_files:
+        lines.append(f"csv:    {path.name}")
+
+    if report.postprocessors:
+        lines.append("")
+        lines.append("postprocessors (final step):")
+        width = max(len(name) for name in report.postprocessors)
+        for name, value in report.postprocessors.items():
+            if isinstance(value, float):
+                lines.append(f"  {name:<{width}}  {value:.6g}")
+            else:
+                lines.append(f"  {name:<{width}}  {value}")
+
+    if report.log.had_error:
+        lines.append("")
+        lines.append("MOOSE reported an error:")
+        for line in report.log.error_excerpt.splitlines():
+            lines.append(f"  {line}")
+
+    return "\n".join(lines)

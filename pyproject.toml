@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moosebridge"
+version = "0.1.0"
+description = "SALOME to MOOSE multiphysics workflow bridge"
+readme = "README.md"
+requires-python = ">=3.9"
+
+# Deps stay minimal on purpose: moosebridge.core must import inside SALOME's
+# bundled Python (CLAUDE.md section 2.2). No pydantic, no heavy frameworks.
+dependencies = [
+    "numpy",
+    "meshio",
+    "jinja2",
+    # Packaged for Ubuntu 24.04 as python3-jsonschema, so it is already present in the
+    # interpreter SALOME uses (decision D4) and stays within section 2.2's limits.
+    # core/study.py degrades to a warning if it is ever absent.
+    "jsonschema",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+moosebridge = "moosebridge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["moosebridge*"]
+
+# The Jinja2 HIT templates and the study schema are data, not modules.
+[tool.setuptools.package-data]
+"moosebridge.core.inputgen" = ["templates/*.jinja"]
+"moosebridge.core" = ["schema/*.json"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Ubuntu 24.04's PEP 668 marker blocks `pip install -e .` into the system interpreter
+# SALOME uses (decision D4), so tests import the package straight from the repo root
+# instead of from an install.
+pythonpath = ["."]
+markers = [
+    "docker: requires the pinned MOOSE container (see env/VERSIONS.md)",
+]

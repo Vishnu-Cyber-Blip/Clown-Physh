@@ -1,0 +1,17 @@
+{#-
+  A whole MOOSE input file: the section 7 header comment, then the top-level blocks in the
+  order hit_writer.BLOCK_ORDER fixed. `overrides` lets a physics plugin supply its own
+  rendered template for one block (PhysicsPlugin.hit_template); ordering stays with the
+  writer either way.
+-#}
+{% import "block.i.jinja" as hit -%}
+{% for line in header -%}
+# {{ line }}
+{% endfor -%}
+{% for b in blocks %}
+{% if b.name in overrides -%}
+{{ overrides[b.name] }}
+{% else -%}
+{{ hit.render(b, 0) -}}
+{% endif -%}
+{% endfor -%}

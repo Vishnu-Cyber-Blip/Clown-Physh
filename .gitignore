@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Study run artefacts — one study = one folder (CLAUDE.md section 2.6).
+# Inputs and study.json are tracked; generated results are not.
+runs/
+*.e
+*.e-s*
+*_out.csv
+*_in.e
+moose.log
+
+# Mesh intermediates
+*.med
+mesh/*.e
+
+# MemPalace per-project files (issue #185)
+mempalace.yaml
+entities.json

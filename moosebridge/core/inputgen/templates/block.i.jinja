@@ -1,0 +1,21 @@
+{#-
+  Recursive HIT block emitter. This macro is the only thing in the project that writes
+  HIT syntax, which is what keeps CLAUDE.md section 2.3 ("never hand-concatenate MOOSE
+  input strings") true.
+
+  Whitespace is controlled explicitly with `-` modifiers rather than trim_blocks, so the
+  indentation here is the indentation in the output.
+-#}
+{% macro render(b, depth) -%}
+{{ '  ' * depth }}[{{ b.name }}]
+{% if b.comment -%}
+{{ '  ' * depth }}  # {{ b.comment }}
+{% endif -%}
+{% for key, value in b.params.items() -%}
+{{ '  ' * depth }}  {{ key }} = {{ value | hit_value }}
+{% endfor -%}
+{% for child in b.children -%}
+{{ render(child, depth + 1) -}}
+{% endfor -%}
+{{ '  ' * depth }}[]
+{% endmacro %}

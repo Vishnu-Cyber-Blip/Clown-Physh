@@ -1,0 +1,127 @@
+"""The Docker runner's argv, which is where the container contract is enforced.
+
+Every assertion here guards a trap from docs/container-contract.md that fails *silently* —
+exit 0 with plausible output rather than an error. These are exactly the mistakes a future
+edit is most likely to reintroduce, so they are pinned by test rather than by comment.
+
+No Docker needed: ``build_argv`` and ``moose_command`` are pure.
+"""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+
+import pytest
+
+from moosebridge.core import platform
+from moosebridge.core.runner import docker as dr
+
+
+class TestMooseCommand:
+    def test_is_a_single_string(self):
+        # Contract section 1: the entrypoint is ["/bin/bash","-l","-c"], which consumes
+        # exactly ONE argument. Anything else becomes $0, $1, ...
+        assert isinstance(dr.moose_command(), str)
+
+    def test_sources_the_environment(self):
+        # Contract section 2: without this, `moose-opt: command not found` under --user.
+        assert dr.moose_command().startswith("source /environment && ")
+
+    def test_solves_the_relative_input_name(self):
+        # MOOSE writes output beside the input, so the input lives in the run dir and is
+        # named relatively — which also keeps absolute paths out of the command string.
+        assert dr.moose_command().endswith("moose-opt -i case.i")
+
+    def test_single_rank_does_not_invoke_mpi(self):
+        assert "mpiexec" not in dr.moose_command(ncpus=1)
+
+    def test_multi_rank_prefixes_mpiexec(self):
+        assert "mpiexec -n 4 moose-opt -i case.i" in dr.moose_command(ncpus=4)
+
+    def test_zero_ranks_raises(self):
+        with pytest.raises(dr.DockerRunnerError, match="ncpus must be >= 1"):
+            dr.moose_command(ncpus=0)
+
+
+class TestBuildArgv:
+    def _argv(self, **kwargs):
+        return dr.build_argv(
+            run_dir=PurePosixPath("/mnt/d/studies/demo/runs/ts1"),
+            studies_root=PurePosixPath("/mnt/d/studies"),
+            user="1000:1000",
+            **kwargs,
+        )
+
+    def test_is_a_list_not_a_string(self):
+        # Contract section 3: argv is built as a list for subprocess, never interpolated
+        # into a shell string, and never with shell=True.
+        argv = self._argv()
+        assert isinstance(argv, list)
+        assert all(isinstance(item, str) for item in argv)
+
+    def test_exactly_one_trailing_command_string(self):
+        argv = self._argv()
+        assert argv[-1] == dr.moose_command()
+        # The image is the second-to-last element; nothing may follow the command.
+        assert argv[-2] == platform.MOOSE_IMAGE
+
+    def test_pins_the_image_by_digest(self):
+        # ":latest" moves, and a moved solver can silently stop matching generated input.
+        assert "@sha256:" in self._argv()[-2]
+
+    def test_mount_paths_are_identical_on_both_sides(self):
+        # Decision D3: identical paths are what make core/platform.py translation-free.
+        argv = self._argv()
+        mount = argv[argv.index("-v") + 1]
+        source, _, destination = mount.partition(":")
+        assert source == destination == "/mnt/d/studies"
+
+    def test_sets_the_host_user(self):
+        argv = self._argv()
+        assert argv[argv.index("--user") + 1] == "1000:1000"
+
+    def test_workdir_is_the_run_directory(self):
+        argv = self._argv()
+        assert argv[argv.index("-w") + 1] == "/mnt/d/studies/demo/runs/ts1"
+
+    def test_container_is_removed_after_the_run(self):
+        assert "--rm" in self._argv()
+
+    def test_ncpus_reaches_the_command(self):
+        assert "mpiexec -n 2" in self._argv(ncpus=2)[-1]
+
+
+class TestSubmitGuards:
+    def test_run_dir_outside_the_studies_root_is_refused(self, tmp_path):
+        runner = dr.DockerRunner(studies_root=tmp_path / "root")
+        (tmp_path / "root").mkdir()
+        outside = tmp_path / "elsewhere" / "ts1"
+        with pytest.raises(platform.PlatformError, match="outside the studies root"):
+            runner.submit(tmp_path / "case.i", outside)
+
+    def test_path_with_a_space_is_refused(self, tmp_path):
+        root = tmp_path / "root"
+        root.mkdir()
+        runner = dr.DockerRunner(studies_root=root)
+        with pytest.raises(platform.PlatformError, match="contains a space"):
+            runner.submit(tmp_path / "case.i", root / "has space" / "ts1")
+
+    def test_missing_input_is_refused(self, tmp_path):
+        root = tmp_path / "root"
+        root.mkdir()
+        runner = dr.DockerRunner(studies_root=root)
+        with pytest.raises(dr.DockerRunnerError, match="no input file"):
+            runner.submit(tmp_path / "absent.i", root / "ts1")
+
+    def test_unknown_job_id_lists_known_jobs(self, tmp_path):
+        runner = dr.DockerRunner(studies_root=tmp_path)
+        with pytest.raises(dr.DockerRunnerError, match="unknown job"):
+            runner.status("nope")
+
+
+class TestLocalRunnerStub:
+    def test_refuses_clearly_rather_than_falling_back(self, tmp_path):
+        from moosebridge.core.runner.local import LocalRunner
+
+        with pytest.raises(NotImplementedError, match="D1"):
+            LocalRunner().submit(tmp_path / "case.i", tmp_path)
