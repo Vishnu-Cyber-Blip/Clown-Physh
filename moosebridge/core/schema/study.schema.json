@@ -22,10 +22,16 @@
     "mesh": {
       "type": "object",
       "required": ["type", "dim"],
-      "description": "Phase 1 supports only MOOSE's built-in GeneratedMesh (decision D5); MED-sourced meshes arrive in Phase 2.",
+      "description": "Either MOOSE's built-in GeneratedMesh (decision D5) or a file mesh from SALOME. A file mesh names the MED straight out of SMESH and the bridge converts it to Exodus, preserving group names as blocks/sidesets/nodesets — the section 2.4 contract.",
       "properties": {
-        "type": { "type": "string", "enum": ["generated"] },
+        "type": { "type": "string", "enum": ["generated", "file"] },
         "dim": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!.*\\.\\.)[^/\\\\][^\\\\]*$",
+          "description": "Mesh path relative to the study folder, e.g. 'mesh/plate.med'. Required when type is 'file'. A .med is converted to a sibling .e; an .e is used as-is but must have its .groups.json sidecar. Must be relative, use forward slashes, and contain no '..' — one study = one folder (section 2.6), and the studies root is the only directory bind-mounted into the container."
+        },
         "nx": { "type": "integer", "minimum": 1 },
         "ny": { "type": "integer", "minimum": 1 },
         "nz": { "type": "integer", "minimum": 1 },
@@ -37,7 +43,20 @@
         "zmax": { "type": "number" },
         "elem_type": { "type": "string" }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "file" } }, "required": ["type"] },
+          "then": {
+            "required": ["file"],
+            "description": "A file mesh must say which file."
+          },
+          "else": {
+            "not": { "required": ["file"] },
+            "description": "'file' only means something for type 'file'; on a generated mesh it would be silently ignored."
+          }
+        }
+      ]
     },
     "physics": {
       "type": "array",

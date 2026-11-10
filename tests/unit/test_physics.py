@@ -98,6 +98,62 @@ class TestHeatTransferValidation:
         assert any("requires mesh group 'inlet'" in p for p in problems)
 
 
+class TestFileMeshValidation:
+    """Section 2.4's contract, now checked against a real mesh rather than a fixed list.
+
+    Phase 1 could only validate against GeneratedMesh's invented names (D5). These tests
+    are the ones that exercise validation against group names that came out of SMESH.
+    """
+
+    def test_the_example_is_valid(self, smesh_study):
+        plugin = HeatTransfer(smesh_study.physics[0])
+        assert plugin.validate(smesh_study) == []
+
+    def test_real_group_names_are_discovered_from_the_mesh(self, smesh_study):
+        assert set(smesh_study.available_boundaries()) == {"clamped", "loaded", "anchor"}
+        assert smesh_study.available_blocks() == ("plate",)
+
+    def test_a_bc_naming_a_group_the_mesh_lacks_is_caught(self, smesh_study):
+        smesh_study.bcs[0]["boundary"] = "not_a_group"
+        problems = HeatTransfer(smesh_study.physics[0]).validate(smesh_study)
+        assert any("not_a_group" in p and "does not provide" in p for p in problems)
+
+    def test_the_message_lists_what_the_mesh_does_offer(self, smesh_study):
+        smesh_study.bcs[0]["boundary"] = "typo"
+        problems = HeatTransfer(smesh_study.physics[0]).validate(smesh_study)
+        assert any("clamped" in p for p in problems)
+
+    def test_generated_mesh_names_are_not_silently_accepted(self, smesh_study):
+        """'left' works on a GeneratedMesh but this mesh has no such group."""
+        smesh_study.bcs[0]["boundary"] = "left"
+        problems = HeatTransfer(smesh_study.physics[0]).validate(smesh_study)
+        assert any("left" in p for p in problems)
+
+    def test_a_material_on_a_missing_block_is_caught(self, smesh_study):
+        smesh_study.materials[0]["block"] = "nonexistent"
+        problems = HeatTransfer(smesh_study.physics[0]).validate(smesh_study)
+        assert any("nonexistent" in p and "block" in p for p in problems)
+
+    def test_declared_required_groups_are_checked_against_the_mesh(self, smesh_study):
+        settings = dict(smesh_study.physics[0])
+        settings["boundaries"] = ["clamped", "absent_group"]
+        problems = HeatTransfer(settings).validate(smesh_study)
+        assert any("absent_group" in p for p in problems)
+        assert not any("'clamped'" in p for p in problems)
+
+    def test_validation_is_skipped_when_the_mesh_is_not_converted_yet(self, smesh_study_dir):
+        """Unconvertible-yet names must not be reported as every boundary missing.
+
+        available_boundaries() returns None rather than () in that case, and the checks
+        skip. The CLI converts before it validates, so this is the transient state only.
+        """
+        from moosebridge.core.study import Study
+
+        study = Study.load(smesh_study_dir)
+        assert study.available_boundaries() is None
+        assert HeatTransfer(study.physics[0]).validate(study) == []
+
+
 class TestSolidMechanicsHit:
     def test_displacements_go_in_global_params(self, beam_study):
         # Both CommonSolidMechanicsAction and the QuasiStatic subblock require

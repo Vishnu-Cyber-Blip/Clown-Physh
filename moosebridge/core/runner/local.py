@@ -13,6 +13,7 @@ silently doing something different from what the container would do.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Optional
 
 from .base import JobStatus, Runner
 
@@ -25,7 +26,13 @@ _MESSAGE = (
 class LocalRunner(Runner):
     """Interface-conforming placeholder for a native ``moose-opt`` on PATH."""
 
-    def submit(self, input_file: Path, run_dir: Path, ncpus: int = 1) -> str:
+    def submit(
+        self,
+        input_file: Path,
+        run_dir: Path,
+        ncpus: int = 1,
+        mesh_file: Optional[Path] = None,
+    ) -> str:
         raise NotImplementedError(_MESSAGE)
 
     def status(self, job_id: str) -> JobStatus:

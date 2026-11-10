@@ -20,6 +20,19 @@ moose.log
 *.med
 mesh/*.e
 
+# ...but two sets of MED files ARE tracked, both small (15-27 KB):
+#
+#  - the Phase 2 converter fixtures, the only thing that lets the mesh-bridge tests assert
+#    on group names that came out of real SMESH without every contributor needing a 6.8 GB
+#    SALOME install. Regenerate with tests/fixtures/make_med_fixtures.py.
+#  - the example studies' own meshes, so each example stays one self-contained folder
+#    (CLAUDE.md section 2.6) and runs from a clean clone.
+#
+# The converted .e and its sidecar stay ignored: they are generated from these.
+!tests/fixtures/*.med
+!tests/examples/*/mesh/*.med
+*.groups.json
+
 # MemPalace per-project files (issue #185)
 mempalace.yaml
 entities.json

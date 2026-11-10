@@ -120,12 +120,31 @@ def merge_mappings(target: Dict[str, Any], incoming: Mapping[str, Any], origin: 
 def _mesh_blocks(study: Study) -> Dict[str, Any]:
     mesh = dict(study.mesh)
     kind = mesh.pop("type", "generated")
-    if kind != "generated":
-        raise InputGenError(
-            f"mesh type '{kind}' is not supported in Phase 1. Only MOOSE's built-in "
-            "GeneratedMesh is, per decision D5; MED-sourced meshes arrive in Phase 2."
-        )
-    return {"Mesh": {"type": "GeneratedMesh", **mesh}}
+
+    if kind == "generated":
+        return {"Mesh": {"type": "GeneratedMesh", **mesh}}
+
+    if kind == "file":
+        exodus = study.mesh_exodus()
+        if exodus is None:
+            raise InputGenError(
+                f"study '{study.name}' has mesh type 'file' but no resolvable mesh path"
+            )
+        mesh.pop("file", None)
+        # `dim` is in study.json for validation and for the physics plugins; the Exodus
+        # file carries its own dimension, and passing it to FileMesh would be a second
+        # source of truth that could disagree with the mesh.
+        mesh.pop("dim", None)
+        # A *relative* name, deliberately. The runner copies the mesh into runs/<ts>/
+        # beside the input (decision D6), so this resolves there and no absolute host path
+        # is baked into the generated file — which is also what keeps the container command
+        # free of spaces (docs/container-contract.md section 3).
+        return {"Mesh": {"type": "FileMesh", "file": exodus.name, **mesh}}
+
+    raise InputGenError(
+        f"mesh type '{kind}' is not supported. Use 'generated' for MOOSE's built-in "
+        "GeneratedMesh, or 'file' for a SALOME mesh converted by core/mesh/convert.py."
+    )
 
 
 def _bc_blocks(study: Study) -> Dict[str, Any]:

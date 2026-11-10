@@ -38,8 +38,19 @@ class Runner(abc.ABC):
     """
 
     @abc.abstractmethod
-    def submit(self, input_file: Path, run_dir: Path, ncpus: int = 1) -> str:
-        """Start a job; return an opaque job id."""
+    def submit(
+        self,
+        input_file: Path,
+        run_dir: Path,
+        ncpus: int = 1,
+        mesh_file: Optional[Path] = None,
+    ) -> str:
+        """Start a job; return an opaque job id.
+
+        *mesh_file*, when given, is staged into the run directory beside the input. A
+        ``FileMesh`` input refers to its mesh by bare filename so that no absolute host
+        path enters the container command (decision D6).
+        """
 
     @abc.abstractmethod
     def status(self, job_id: str) -> JobStatus:

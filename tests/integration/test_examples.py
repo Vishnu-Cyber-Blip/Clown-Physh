@@ -25,6 +25,10 @@ EXPECTED = {
         "tip_disp_y": -1.711592533843e-3,
         "vonmises_max": 3.9958886048833e7,
     },
+    # Phase 2. Same physics and the same answer as example 01, on a mesh that came from
+    # SMESH via MED with every BC bound to a real group name — so an identical result here
+    # is evidence the mesh bridge changed nothing it should not have.
+    "04_plate_from_smesh": {"T_max": 500.0, "T_min": 300.0},
 }
 
 

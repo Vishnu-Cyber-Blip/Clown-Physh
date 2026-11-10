@@ -147,3 +147,141 @@ mean carrying spaces through the container command for no gain.
 Cost: `study.json` exists in two places for a staged study, and editing the repo copy does
 not change a previous run. That is the intended direction — a run in `runs/<ts>/` keeps the
 exact input it was solved with, so it stays reproducible after the definition moves on.
+
+## D7 — `convert.py` writes Exodus II itself, because `meshio` cannot write its groups
+
+**Date:** 2026-11-10 · **Status:** accepted
+
+The obvious Phase 2 implementation is `meshio.read(med)` then `meshio.write(exodus)`. It is
+also silently wrong, in exactly the way `CLAUDE.md` §8 warns about.
+
+`meshio` 5.3.5 reads and writes both formats, but its Exodus writer emits **no sets of any
+kind**. `/usr/lib/python3/dist-packages/meshio/exodus/_exodus.py` contains **zero**
+occurrences of `side_set`, `node_set`, `ss_names`, `ns_names` or `eb_names`: it declares a
+`num_node_sets` dimension from `mesh.point_sets` and then writes neither the set contents
+nor any name array. A pass-through would therefore produce a geometrically perfect mesh
+with **every group name gone** — §2.4's contract destroyed, by our own converter, with no
+error anywhere.
+
+So the halves are split:
+
+- **Read with `meshio`.** It handles MED's HDF5 layout and element decoding. Groups arrive
+  in non-standard attributes — `mesh.cell_tags` / `mesh.point_tags` map a family id to its
+  group names, per-entity ids come as `cell_data["cell_tags"]` — which its own MED writer
+  marks as working "only for med -> med". Enough to reconstruct membership.
+- **Write Exodus directly with `netCDF4`.** The name arrays are then ours byte for byte.
+
+`medcoupling` was considered and rejected for this: `import medcoupling` fails outright on
+the bare system interpreter and resolves only inside `./salome shell`, so making it
+`core`'s dependency would break §2.1's "core must import and run without SALOME". It stays
+useful SALOME-side and as a cross-check, not as the converter.
+
+`netCDF4` 1.6.5 is apt-owned and already present, which is the condition §2.2 sets for it.
+The Exodus structure written mirrors what libMesh itself produces — separate
+`coordx`/`coordy`/`coordz`, `|S1` name matrices of width `len_name`, 1-based connectivity
+and 1-based global element ids in sidesets, `file_size = 1` NetCDF3 — learned by dumping a
+Phase 1 output rather than from the spec alone.
+
+## D8 — MED export is pinned to MED 4.1, because SALOME's default is unreadable off-SALOME
+
+**Date:** 2026-11-10 · **Status:** accepted
+
+SALOME 9.16's `ExportMED` defaults to `minor=-1`, which writes **MED 6.0.1**. Its string
+datatype encoding cannot be read by Ubuntu 24.04's apt-owned libhdf5 1.10.10. Every attempt
+to read a group name fails with
+
+```
+KeyError: Unable to open object (bad version number for datatype message)
+```
+
+on `FAS/<mesh>/{ELEME,NOEUD}/FAM_*/GRO/NOM` — precisely the group names §2.4 makes the
+contract, lost at the *first* step of the bridge.
+
+The trap is that it **appears to work**: tested inside `./salome shell`, the names read
+fine, because that environment puts SALOME's own newer libhdf5 ahead on
+`LD_LIBRARY_PATH`. On the bare interpreter `core` must run on, it does not. Anyone
+verifying the export from within SALOME would conclude it was fine.
+
+Measured across the available values: `minor` of -1 and 0..30 all write MED 6.0.1 with
+unreadable names; `minor=40` writes MED 4.0.1 and `minor=41` writes MED 4.1.0, both of
+which read back correctly. **41 is the newest that works**, so `core/mesh/export.py` pins
+`MED_MINOR = 41` and `convert.read_med` recognises the 6.x symptom and says what to do
+about it.
+
+Consequence: meshes must be exported *through* `export.py`, not by calling `ExportMED`
+directly. Upgrading SALOME, or Ubuntu's libhdf5, is the thing that could retire this pin —
+re-measure before changing it.
+
+## D9 — `core/mesh/export.py` is duck-typed and imports nothing from SALOME
+
+**Date:** 2026-11-10 · **Status:** accepted
+
+`CLAUDE.md` §3 places `export.py` under `core/`, while §2.1 says **only**
+`moosebridge/salome_plugin` may import `salome`, `GEOM`, `SMESH`, `SalomePyQt` or
+`qtsalome`. Read literally, a `core` module that exports an SMESH mesh cannot exist.
+
+It can, because the caller already holds the mesh object: `export_med(mesh, path)` just
+calls `mesh.ExportMED(...)` on it. No `import SMESH` is needed — not even a function-local
+one, which would satisfy §2.1's letter while breaking its spirit.
+
+Both constraints then hold exactly as written, and the module is unit-testable against a
+stand-in object on a bare interpreter, which is where its real value sits: the group-name
+rules (length, legal characters, duplicates, collisions with `GeneratedMesh`'s reserved
+`left`/`right`/...) are pure logic that the Phase 3 dock can reuse to reject a bad name
+while the user still has the mesh open, rather than after a failed solve.
+
+A unit test asserts no forbidden module has been imported, so a later convenience import
+fails the suite.
+
+## D10 — group dimension decides the MOOSE role; out-of-scope elements are refused
+
+**Date:** 2026-11-10 · **Status:** accepted
+
+The mapping, with no inference about what a group "means":
+
+| group dimension | Exodus role | name array |
+|---|---|---|
+| == mesh dim | element block | `eb_names` |
+| == mesh dim − 1 | sideset | `ss_names` |
+| 0 (nodes) | nodeset | `ns_names` |
+| anything else | refused |  |
+
+Unnamed lower-dimensional elements (MED routinely carries edge elements in a 3D mesh) are
+ignored; a *named* group at an unusable dimension is an error, because the user meant
+something by the name and dropping it loses a contract name silently.
+
+**Element scope**, set with the user: first-order tets, hexes and quads, plus **TET10** —
+the quadratic type §8 names explicitly, and SALOME's default for many tet meshes. HEX20,
+QUAD8, wedges and pyramids are **refused with an actionable message**, never converted by
+guessing a side ordering.
+
+**Sidesets** are the hard part: Exodus stores `(element, local side)` pairs while MED hands
+over boundary faces as their own elements. The converter builds a corner-node-set →
+(element, side) lookup and resolves each face through it; an unmatched face is an error, so
+a wrong side table is noisy rather than invisible. Matching on the *unordered corner set*
+makes within-side orientation irrelevant and lets a quadratic type reuse its first-order
+table — `meshio` puts corner nodes first, verified against the fixtures.
+
+Three things were derived empirically rather than recalled, and `docs/quick-facts.md`
+records them atomically:
+
+1. **Side tables.** HEX8's and QUAD4's were recovered from Exodus files libMesh itself
+   wrote in Phase 1, by cross-referencing each sideset's (element, side) pairs against the
+   node coordinates and the `GeneratedMesh` name that fixes the physical plane. Both came
+   out consistent across every element.
+2. **MED is opposite-handed to Exodus in 3D.** Writing MED connectivity through unchanged
+   gives inverted elements: `moose-opt` reported `Global mesh volume = -0.04` for a
+   1.0 × 0.2 × 0.2 bar. The permutations are `TETRA4 (0,2,1,3)`,
+   `HEX8 (0,3,2,1,4,7,6,5)`, `TETRA10 (0,2,1,3,6,5,4,7,9,8)`; 2D quads need none.
+3. **TET10 has a silent-wrongness mode.** Swapping only its corners also yields a positive
+   volume while leaving every mid-edge node attached to the **wrong edge**. It was caught
+   by independently checking that each mid-edge node lies at the midpoint of the corner
+   pair its Exodus slot claims. Volume alone would have passed it.
+
+Because of (3), `convert.py` re-checks orientation on every read and refuses a mesh with
+non-positive element volumes, so a future wrong table fails loudly instead of inverting.
+
+Finally, `convert()` writes a `mesh.e.groups.json` sidecar listing what it emitted. That
+keeps `netCDF4` out of the *validation* path — `physics/base.py` checks BC boundary names
+against the mesh's real groups by reading small JSON — and gives a human an answer to "what
+names does this mesh offer?", which `moosebridge mesh <study>` prints.

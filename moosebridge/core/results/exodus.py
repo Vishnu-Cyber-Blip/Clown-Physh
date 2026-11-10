@@ -20,6 +20,12 @@ from typing import Dict, List, Optional
 #: MOOSE's Exodus outputs: `case_out.e`, plus `case_out.e-s002`... for multi-step files.
 EXODUS_SUFFIXES = (".e",)
 
+#: MOOSE names its Exodus output after the input file: `case.i` gives `case_out.e`. That
+#: suffix is what distinguishes a *result* from the input mesh a file-mesh study stages
+#: into the same run directory (Phase 2). Picking the alphabetically first `.e` instead
+#: would be right only by luck.
+OUTPUT_STEM_SUFFIX = "_out"
+
 
 class ResultsError(RuntimeError):
     """A run's outputs are missing or unreadable."""
@@ -51,9 +57,14 @@ def find_outputs(run_dir: Path) -> RunOutputs:
     if not run_dir.is_dir():
         raise ResultsError(f"no run directory at {run_dir}")
 
-    exodus_candidates = sorted(
+    every_exodus = sorted(
         path for path in run_dir.iterdir() if path.suffix in EXODUS_SUFFIXES
     )
+    # Prefer MOOSE's own `*_out.e`. A file-mesh run also has the input mesh here, and
+    # reporting that as the result would be quietly wrong — it has no solution fields.
+    exodus_candidates = [
+        path for path in every_exodus if path.stem.endswith(OUTPUT_STEM_SUFFIX)
+    ] or every_exodus
     # `.e-s002` and friends are additional time-step files, not separate results.
     restarts = sorted(
         path for path in run_dir.iterdir() if ".e-s" in path.name

@@ -169,12 +169,44 @@ class TestBuild:
         with pytest.raises(hw.InputGenError, match="unknown type 'robin'"):
             hw.build(plate_study, physics.plugins_for(plate_study.physics))
 
-    def test_non_generated_mesh_is_refused_in_phase_1(self, plate_study):
+    def test_an_unknown_mesh_type_is_refused(self, plate_study):
+        """Phase 2 added 'file'; anything else is still an error.
+
+        This test used to assert the message named Phase 2 as the thing that would add
+        file meshes. Phase 2 has, so the refusal now lists the two types that exist
+        instead — see TestFileMesh below for the accepted one.
+        """
         from moosebridge.core import physics
 
         plate_study.mesh["type"] = "exodus"
-        with pytest.raises(hw.InputGenError, match="Phase 2"):
+        with pytest.raises(hw.InputGenError, match="is not supported"):
             hw.build(plate_study, physics.plugins_for(plate_study.physics))
+
+    def test_file_mesh_emits_filemesh_with_a_bare_filename(self, smesh_study):
+        """Phase 2's mesh branch.
+
+        The filename must stay bare: the runner copies the mesh into runs/<ts>/ beside the
+        input (D6), so a relative name resolves there and no absolute host path — which
+        could contain a space — enters the generated file.
+        """
+        from moosebridge.core import physics
+
+        root = hw.build(smesh_study, physics.plugins_for(smesh_study.physics))
+        mesh = root.child("Mesh")
+        assert mesh.params["type"] == "FileMesh"
+        assert mesh.params["file"] == "plate.e"
+        assert "/" not in mesh.params["file"]
+
+    def test_file_mesh_does_not_leak_study_only_keys(self, smesh_study):
+        """`file` and `dim` are for the bridge, not for MOOSE.
+
+        `dim` especially: the Exodus file carries its own dimension, and passing a second
+        one that could disagree with it would be a bug waiting to happen.
+        """
+        from moosebridge.core import physics
+
+        root = hw.build(smesh_study, physics.plugins_for(smesh_study.physics))
+        assert set(root.child("Mesh").params) == {"type", "file"}
 
     def test_validation_failure_is_reported_not_rendered(self, plate_study):
         from moosebridge.core import physics

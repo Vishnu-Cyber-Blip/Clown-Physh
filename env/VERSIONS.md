@@ -77,11 +77,23 @@ Python API, all via `./salome shell -- python3` on Python 3.12.3:
 |---|---|
 | `salome`, `GEOM`, `SMESH`, `SALOMEDS` | OK |
 | `salome.geom.geomBuilder`, `salome.smesh.smeshBuilder` | OK |
-| **`MEDLoader`, `medcoupling`** | OK — these carry Phase 2's MED → Exodus work |
+| **`MEDLoader`, `medcoupling`** | OK **inside `./salome shell` only** — see the note below |
 | `paraview` (6.0) | OK |
 | `numpy` 1.26.4, `meshio` 5.3.5, `jinja2` 3.1.2 | OK |
 
 Note `geompy` does **not** exist in SALOME 9.x; it is `salome.geom.geomBuilder`.
+
+**Correction, Phase 2.** This table originally said `medcoupling` "carries Phase 2's
+MED → Exodus work". It does not, and the row above is narrowed accordingly: every module
+here was tested via `./salome shell -- python3`, which sets `PYTHONPATH` and
+`LD_LIBRARY_PATH`. On the plain system interpreter — the one `moosebridge.core` must run on
+per `CLAUDE.md` §2.1 — `import medcoupling` fails with `ModuleNotFoundError`. So it could
+not be the converter. Phase 2 reads MED with apt's `meshio` and writes Exodus with apt's
+`netCDF4`, both of which import bare (decision D7).
+
+The same environment difference hides a second, worse trap: a MED file written with
+SALOME's default version *appears* readable inside `./salome shell` and is not readable
+outside it, because `salome shell` also puts SALOME's newer libhdf5 first. See D8.
 
 ### Prerequisites
 

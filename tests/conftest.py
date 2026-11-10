@@ -16,11 +16,47 @@ from moosebridge.core.study import STUDY_FILENAME, Study
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = REPO_ROOT / "tests" / "examples"
+FIXTURES = REPO_ROOT / "tests" / "fixtures"
 
 
 @pytest.fixture(scope="session")
 def examples_dir() -> Path:
     return EXAMPLES
+
+
+@pytest.fixture(scope="session")
+def fixtures_dir() -> Path:
+    """MED files exported by real SMESH — see tests/fixtures/make_med_fixtures.py."""
+    return FIXTURES
+
+
+@pytest.fixture
+def smesh_study_dir(tmp_path) -> Path:
+    """A writable copy of the Phase 2 example, mesh deliberately *unconverted*.
+
+    A copy rather than the repo folder itself because converting writes `mesh/plate.e` and
+    its sidecar next to the MED, and tests must not leave artefacts in the repo.
+
+    The generated files are then removed from the copy, so this fixture means the same
+    thing whether or not someone has run `moosebridge mesh` in the repo. They are
+    gitignored, so a clean clone would not have them — a test must not pass or fail on
+    that difference.
+    """
+    target = tmp_path / "04_plate_from_smesh"
+    shutil.copytree(EXAMPLES / "04_plate_from_smesh", target)
+    for generated in list(target.glob("mesh/*.e")) + list(target.glob("mesh/*.groups.json")):
+        generated.unlink()
+    return target
+
+
+@pytest.fixture
+def smesh_study(smesh_study_dir) -> Study:
+    """The same study with its mesh already converted, so group names are known."""
+    from moosebridge.core.mesh.convert import ensure_exodus
+
+    study = Study.load(smesh_study_dir)
+    ensure_exodus(study.mesh_file(), study.mesh_exodus())
+    return Study.load(smesh_study_dir)
 
 
 @pytest.fixture
@@ -73,6 +109,17 @@ def staged_study(request, studies_root):
         shutil.rmtree(target)
     target.mkdir(parents=True)
     shutil.copyfile(example / STUDY_FILENAME, target / STUDY_FILENAME)
+
+    # A file-mesh study is nothing without its mesh, and the studies root is the only
+    # directory the container can see — the same reason cli.stage() copies it (Phase 2).
+    # The MED only: the .e is regenerated inside the staged folder, so a stale one cannot
+    # be the thing under test.
+    source_mesh = example / "mesh"
+    if source_mesh.is_dir():
+        (target / "mesh").mkdir()
+        for med in sorted(source_mesh.glob("*.med")):
+            shutil.copyfile(med, target / "mesh" / med.name)
+
     try:
         yield target
     finally:

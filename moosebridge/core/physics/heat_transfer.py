@@ -15,7 +15,12 @@ from __future__ import annotations
 from typing import Any, Dict, List, Sequence
 
 from ..study import Study, material_value
-from .base import PhysicsPlugin, check_boundaries, check_required_groups
+from .base import (
+    PhysicsPlugin,
+    check_boundaries,
+    check_material_blocks,
+    check_required_groups,
+)
 
 
 class HeatTransfer(PhysicsPlugin):
@@ -105,4 +110,5 @@ class HeatTransfer(PhysicsPlugin):
 
         problems.extend(check_boundaries(study, own_bcs))
         problems.extend(check_required_groups(study, self.required_groups()))
+        problems.extend(check_material_blocks(study))
         return problems

@@ -242,8 +242,27 @@ with ParaVis. Phase 1 is the headless core — `study.json` → `.i` → run →
 Phase 1 is complete: `study.json` → `case.i` → solve → results works headlessly via
 `python3 -m moosebridge run <study>`. Both examples meet §6's exit criterion. Example 01
 (heat conduction) converges with `T_max = 500`, `T_min = 300`; example 02 (cantilever beam)
-converges with `tip_disp_y = -1.7116e-3` m and `vonmises_max = 3.9959e7` Pa. 121 unit tests
-and 11 `docker`-marked integration tests pass. Phase 2 is the MED → Exodus mesh bridge.
+converges with `tip_disp_y = -1.7116e-3` m and `vonmises_max = 3.9959e7` Pa.
+
+## Phase 2 is complete
+
+Phase 2 is complete: the MED → Exodus mesh bridge preserves group names, and §2.4's
+contract is tested end to end. `core/mesh/` holds `export.py` (SMESH → MED, pinned to MED
+4.1), `convert.py` (MED → Exodus via netCDF4) and `elements.py` (type and side tables).
+Group names verified in Exodus for 3D tet, 3D hex, 2D quad **and** TET10 — both by reading
+the file back and by `moose-opt` reporting them. Example 04 solves on an SMESH mesh with
+BCs bound to real group names, giving `T_max = 500` / `T_min = 300`, the same answer as
+example 01. 212 unit tests and 24 `docker`-marked integration tests pass. Phase 3 is the
+SALOME dock plugin.
+
+## §8's group-loss risk is retired
+
+`CLAUDE.md` §8 names group loss in mesh conversion as the project's most likely failure
+mode. As of Phase 2 it is demonstrated against, not assumed: names survive SMESH → MED →
+Exodus → MOOSE for TET4, TET10, HEX8 and QUAD4, they land on the geometrically correct
+faces, and a BC naming a group the mesh lacks is refused before the solver starts. Two real
+silent-loss mechanisms were found and closed on the way — see the MED version and meshio
+Exodus-writer facts above.
 
 ## Phase 1 physics is steady only
 
@@ -259,7 +278,91 @@ neither has an example to verify it against.
 `--user <uid>` with a uid absent from the image's `/etc/passwd` has never been run on this
 host. Phase 1 defaults to `ncpus = 1`. Treat the multi-rank path as unverified.
 
-## Repo is staged but not committed
+## Phases 0 and 1 are committed; Phase 2 is on its own branch
 
-The Phase 0 scaffold is staged but deliberately NOT committed; the user declined to commit
-when offered. Do not commit without being asked.
+Phases 0 and 1 are committed as a single initial commit on `phase-1-headless-core`, made
+2026-11-10 when the user asked for it. Phase 2 continues on `phase-2-mesh-bridge` branched
+from it, per `CLAUDE.md` §7. The standing agreement still holds otherwise: do not commit
+without being asked.
+
+## SALOME's default MED export cannot be read outside SALOME
+
+SALOME 9.16's `ExportMED` defaults to `minor=-1`, which writes **MED 6.0.1**. Ubuntu
+24.04's apt-owned libhdf5 1.10.10 cannot read its string datatypes, so every group name
+fails with `KeyError: Unable to open object (bad version number for datatype message)` on
+`FAS/<mesh>/{ELEME,NOEUD}/FAM_*/GRO/NOM`. Always export with `minor=41` (MED 4.1.0), which
+is what `core/mesh/export.py` pins. `minor=40` (MED 4.0.1) also works; 41 is the newest
+that does.
+
+## The MED version trap looks fine from inside salome shell
+
+Testing a MED 6.x file's group names *inside* `./salome shell` succeeds, because that
+environment puts SALOME's own newer libhdf5 ahead on `LD_LIBRARY_PATH`. On the bare system
+interpreter — the one `moosebridge.core` must run on — the same file fails. Never verify
+MED readability from inside `salome shell`.
+
+## meshio cannot write Exodus groups
+
+`meshio`'s Exodus writer emits **no sets at all**: its module contains zero occurrences of
+`side_set`, `node_set`, `ss_names`, `ns_names` or `eb_names`. It declares a `num_node_sets`
+dimension and then writes neither contents nor names. So `meshio.write` to Exodus would
+drop every group name silently. `core/mesh/convert.py` reads MED with meshio but writes
+Exodus itself with `netCDF4` (decision D7).
+
+## meshio puts MED groups in non-standard attributes
+
+`meshio`'s MED reader does not use `cell_sets`/`point_sets`. It exposes `mesh.cell_tags`
+and `mesh.point_tags` (family id to list of group names) plus per-entity family ids in
+`cell_data["cell_tags"]` / `point_data["point_tags"]`. Element families are negative,
+node families positive, and family 0 means "no family". Its own MED writer notes these work
+"only for med -> med".
+
+## medcoupling does not import on the bare interpreter
+
+`import medcoupling` fails with `ModuleNotFoundError` under plain `/usr/bin/python3`; it
+resolves only inside `./salome shell`. So it cannot be a dependency of `moosebridge.core`
+without breaking `CLAUDE.md` §2.1. `env/VERSIONS.md` records it as importable, which is
+true only in SALOME's environment.
+
+## MED is opposite-handed to Exodus in 3D
+
+Writing MED 3D connectivity into Exodus unchanged produces **inverted elements**:
+`moose-opt` reports `Global mesh volume = -0.04` for a 1.0 x 0.2 x 0.2 bar instead of
++0.04. The node permutations are `TETRA4 (0,2,1,3)`, `HEX8 (0,3,2,1,4,7,6,5)` and
+`TETRA10 (0,2,1,3,6,5,4,7,9,8)`. 2D quads need no permutation.
+
+## TET10's inversion fix has a silent-wrongness trap
+
+Swapping only a TET10's corner nodes gives a positive volume while leaving every mid-edge
+node attached to the **wrong edge** — a quadratic mesh that looks healthy and is wrong. The
+mid-edge nodes must be remapped too, which is why the permutation is
+`(0,2,1,3,6,5,4,7,9,8)` and not `(0,2,1,3,4,5,6,7,8,9)`. Verify by checking each mid-edge
+node lies at the midpoint of the corner pair its Exodus slot claims; volume alone passes
+the broken version.
+
+## Exodus side numbering for HEX8 and QUAD4
+
+Derived from Exodus files libMesh itself wrote, as 0-based local corner indices:
+
+```
+HEX8    1:(0,1,4,5) 2:(1,2,5,6) 3:(2,3,6,7) 4:(0,3,4,7) 5:(0,1,2,3) 6:(4,5,6,7)
+QUAD4   1:(0,1)     2:(1,2)     3:(2,3)     4:(0,3)
+TETRA4  1:(0,1,3)   2:(1,2,3)   3:(0,2,3)   4:(0,1,2)
+```
+
+Exodus sidesets are `(element, local side)` pairs, **not** lists of face elements. A
+quadratic type reuses its first-order table because meshio puts corner nodes first.
+
+## MOOSE accepts `[Mesh] type = FileMesh`
+
+`type = FileMesh` with `file = <name>.e` works in the pinned snapshot with **no deprecation
+warning**. The mesh filename is written bare, because `runner/docker.py` copies the mesh
+into `runs/<ts>/` beside the input, so no absolute host path enters the generated file or
+the container command.
+
+## Converted meshes carry a group-name sidecar
+
+`core/mesh/convert.py` writes `<mesh>.e.groups.json` listing the blocks, sidesets and
+nodesets it emitted. Validation reads that rather than opening the Exodus file, which keeps
+`netCDF4` out of the validation path. `python3 -m moosebridge mesh <study>` prints it — the
+way to find out what group names a mesh offers before writing BCs against them.

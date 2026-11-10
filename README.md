@@ -47,9 +47,36 @@ Example 01 converges with `T_max = 500`, `T_min = 300`; example 02 with
 Phase 1 is steady-state only, and `--ncpus > 1` is wired but unverified — see
 [docs/quick-facts.md](docs/quick-facts.md).
 
-**Next: Phase 2** — the MED → Exodus mesh bridge, where §2.4's group-name contract gets its
-explicit test. Phase 1 deliberately used MOOSE's built-in `GeneratedMesh` so the two phases
-stay independent (decision D5).
+**Phase 2 — complete.** Exit criterion per §6 ("group names verified in Exodus for 3D tet,
+hex, 2D quad") is met, and §8's group-loss risk is retired.
+
+| Component | State |
+|---|---|
+| `core/mesh/export.py` — SMESH → MED, pinned to MED 4.1 (D8) | ✅ done |
+| `core/mesh/convert.py` — MED → Exodus via `netCDF4` (D7) | ✅ done |
+| `core/mesh/elements.py` — type and side tables, derived empirically | ✅ done |
+| Group names verified for TET4, TET10, HEX8, QUAD4 | ✅ done |
+| Verified by `moose-opt` reading them back, not just by our own reader | ✅ done |
+| `mesh.type = "file"` wired through schema, inputgen, validation, staging | ✅ done |
+| BC boundary names validated against the mesh's real groups | ✅ done |
+| Example 04 solves on an SMESH mesh with real group names | ✅ done |
+| 212 unit tests + 24 `docker`-marked integration tests | ✅ passing |
+
+```bash
+# what group names does a mesh actually offer?
+python3 -m moosebridge mesh tests/examples/04_plate_from_smesh
+
+python3 -m moosebridge run tests/examples/04_plate_from_smesh
+```
+
+Example 04 is example 01's physics on a mesh that came from SMESH, with every BC bound to a
+real group name — and it gives the same `T_max = 500` / `T_min = 300`.
+
+Two ways the contract could have been lost silently were found and closed: SALOME's default
+MED export is unreadable outside SALOME, and `meshio`'s Exodus writer emits no groups at
+all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
+
+**Next: Phase 3** — the SALOME dock plugin, where example 01 gets done entirely from the GUI.
 
 ## Platform
 

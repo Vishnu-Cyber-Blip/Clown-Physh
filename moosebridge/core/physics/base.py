@@ -63,40 +63,80 @@ class PhysicsPlugin(abc.ABC):
 # Both Phase 1 plugins need these, so they live here rather than being copied into each.
 
 
+def _source_of(study: Any) -> str:
+    """How to describe the mesh in a message, so the user knows where to look."""
+    if study.mesh_type == "generated":
+        return f"a {study.dim}D GeneratedMesh"
+    exodus = study.mesh_exodus()
+    return f"the mesh {exodus.name}" if exodus else "the mesh"
+
+
 def check_boundaries(study: Any, bcs: Sequence[Dict[str, Any]]) -> List[str]:
     """Check every BC boundary name exists in the mesh — the section 2.4 contract.
 
-    For Phase 1's ``GeneratedMesh`` the available names are fixed and known, so this is a
-    real check. It proves the validation *path* only; it says nothing about group
-    *preservation* through mesh conversion, which is Phase 2's to demonstrate (D5).
-    """
-    from ..study import generated_mesh_boundaries
+    This is where the contract is actually enforced, and it works for both mesh kinds:
 
-    if study.mesh.get("type", "generated") != "generated":
+    * ``generated`` — the names are fixed and known (decision D5).
+    * ``file`` — the names are the real SMESH group names the converter wrote, read from
+      the sidecar beside the Exodus file. A BC naming a group the mesh does not have is
+      caught here, before the solver is ever started.
+
+    ``available_boundaries()`` returns None when the names cannot be determined yet — a
+    file mesh that has not been converted. Skipping is right in that case: reporting every
+    boundary as missing would be worse than saying nothing, and the CLI converts before it
+    validates, so in practice the names are there.
+    """
+    available = study.available_boundaries()
+    if available is None:
         return []
-    available = generated_mesh_boundaries(study.dim)
+
     problems: List[str] = []
     for bc in bcs:
         boundary = bc.get("boundary")
         for item in boundary if isinstance(boundary, list) else [boundary]:
             if item not in available:
                 problems.append(
-                    f"BC '{bc.get('name')}' names boundary '{item}', which a {study.dim}D "
-                    f"GeneratedMesh does not provide. Available: {', '.join(available)}"
+                    f"BC '{bc.get('name')}' names boundary '{item}', which "
+                    f"{_source_of(study)} does not provide. "
+                    f"Available: {', '.join(available) or '<none>'}"
                 )
     return problems
 
 
 def check_required_groups(study: Any, required: Sequence[str]) -> List[str]:
     """Check the groups a physics declares it needs are actually in the mesh."""
-    from ..study import generated_mesh_boundaries
-
-    if study.mesh.get("type", "generated") != "generated":
+    available = study.available_boundaries()
+    if available is None:
         return []
-    available = generated_mesh_boundaries(study.dim)
     return [
-        f"physics requires mesh group '{group}', which a {study.dim}D GeneratedMesh does "
-        f"not provide. Available: {', '.join(available)}"
+        f"physics requires mesh group '{group}', which {_source_of(study)} does not "
+        f"provide. Available: {', '.join(available) or '<none>'}"
         for group in required
         if group not in available
     ]
+
+
+def check_material_blocks(study: Any) -> List[str]:
+    """Check any material ``block`` names exist in the mesh.
+
+    The same section 2.4 contract on the block side: a material restricted to a block the
+    mesh does not have would leave part of the domain with no material at all, which MOOSE
+    reports far less clearly than this does.
+    """
+    available = study.available_blocks()
+    if available is None:
+        return []
+
+    problems: List[str] = []
+    for material in study.materials:
+        blocks = material.get("block")
+        if blocks is None:
+            continue
+        for item in blocks if isinstance(blocks, list) else [blocks]:
+            if str(item) not in available:
+                problems.append(
+                    f"material '{material.get('name')}' is restricted to block '{item}', "
+                    f"which {_source_of(study)} does not provide. "
+                    f"Available: {', '.join(available) or '<none>'}"
+                )
+    return problems

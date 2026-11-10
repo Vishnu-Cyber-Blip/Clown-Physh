@@ -28,7 +28,7 @@ import json
 import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 STUDY_FILENAME = "study.json"
 SCHEMA_PATH = Path(__file__).with_name("schema") / "study.schema.json"
@@ -138,8 +138,10 @@ class Study:
     def boundaries(self) -> List[str]:
         """Every mesh boundary name the BCs refer to.
 
-        These are the names that must exist in the mesh — the section 2.4 contract. In
-        Phase 1 they are ``GeneratedMesh``'s built-in names (decision D5).
+        These are the names that must exist in the mesh — the section 2.4 contract. For a
+        ``generated`` mesh they are ``GeneratedMesh``'s built-in names (decision D5); for a
+        ``file`` mesh they are real SMESH group names, checked against
+        :meth:`available_boundaries`.
         """
         seen: List[str] = []
         for bc in self.bcs:
@@ -148,6 +150,85 @@ class Study:
                 if item and item not in seen:
                     seen.append(item)
         return seen
+
+    # -- the mesh ---------------------------------------------------------------------
+
+    @property
+    def mesh_type(self) -> str:
+        """``generated`` or ``file``. Absent means generated, as in Phase 1's examples."""
+        return str(self.mesh.get("type", "generated"))
+
+    def mesh_file(self) -> Optional[Path]:
+        """Absolute path to the mesh file ``study.json`` names, or None for a generated mesh.
+
+        The path in ``study.json`` is relative to the study folder — section 2.6's "one
+        study = one folder" means a study must not reach outside itself for its mesh.
+        """
+        if self.mesh_type != "file":
+            return None
+        name = self.mesh.get("file")
+        if not name:
+            raise StudyError(
+                f"study '{self.name}' has mesh type 'file' but no 'file' key naming it"
+            )
+        if self.directory is None:
+            raise StudyError(
+                f"study '{self.name}' names a mesh file but was not loaded from a folder, "
+                "so the path cannot be resolved"
+            )
+        return (self.directory / str(name)).resolve()
+
+    def mesh_exodus(self) -> Optional[Path]:
+        """The Exodus file MOOSE will actually read.
+
+        ``study.json`` may name either the MED straight out of SALOME or an already
+        converted Exodus; MOOSE only reads the latter, so a ``.med`` maps to its ``.e``
+        sibling. Producing that file is ``mesh/convert.py``'s job, not this one's.
+        """
+        source = self.mesh_file()
+        if source is None:
+            return None
+        return source.with_suffix(".e") if source.suffix.lower() == ".med" else source
+
+    def available_boundaries(self) -> Optional[Tuple[str, ...]]:
+        """Boundary names this study's mesh offers, or None when they cannot be known yet.
+
+        None is deliberately different from an empty tuple: it means "not determinable"
+        (a file mesh that has not been converted yet), and a validator must skip rather
+        than report every boundary as missing.
+        """
+        if self.mesh_type == "generated":
+            return generated_mesh_boundaries(self.dim)
+
+        exodus = self.mesh_exodus()
+        if exodus is None:
+            return None
+        from .mesh.convert import ConversionError, group_names
+
+        try:
+            names = group_names(exodus)
+        except ConversionError:
+            return None
+        # MOOSE accepts a sideset or a nodeset name wherever a `boundary` is wanted.
+        return tuple(names.get("sidesets", []) + names.get("nodesets", []))
+
+    def available_blocks(self) -> Optional[Tuple[str, ...]]:
+        """Block names this study's mesh offers, or None when not determinable.
+
+        A ``generated`` mesh has a single unnamed block, addressable only by its id, so
+        there are no names to check against — hence None rather than ().
+        """
+        if self.mesh_type != "file":
+            return None
+        exodus = self.mesh_exodus()
+        if exodus is None:
+            return None
+        from .mesh.convert import ConversionError, group_names
+
+        try:
+            return tuple(n for n in group_names(exodus).get("blocks", []) if n)
+        except ConversionError:
+            return None
 
 
 #: Boundary names MOOSE's GeneratedMesh creates, by dimension. These are the only

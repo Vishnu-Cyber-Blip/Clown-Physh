@@ -19,6 +19,11 @@ dependencies = [
     # interpreter SALOME uses (decision D4) and stays within section 2.2's limits.
     # core/study.py degrades to a warning if it is ever absent.
     "jsonschema",
+    # The Exodus writer in core/mesh/convert.py. Section 2.2 allows netCDF4 "only if
+    # already present" — it is, as apt's python3-netcdf4 1.6.5 in the interpreter SALOME
+    # uses. meshio reads MED but cannot write Exodus sets at all, so writing the file
+    # ourselves is the only way to preserve group names (decision D7).
+    "netCDF4",
 ]
 
 [project.optional-dependencies]

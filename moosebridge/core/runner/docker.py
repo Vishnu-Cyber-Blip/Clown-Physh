@@ -67,19 +67,18 @@ def moose_command(
     return f"source /environment && {solve}"
 
 
-def build_argv(
-    run_dir: Path,
+def container_argv(
+    command: str,
+    work_dir: Path,
     studies_root: Path,
     image: str = _platform.MOOSE_IMAGE,
-    executable: str = "moose-opt",
-    ncpus: int = 1,
     user: Optional[str] = None,
 ) -> List[str]:
-    """Assemble the full ``docker run`` argv.
+    """``docker run`` argv for an arbitrary command in the pinned image.
 
-    Separated from :meth:`DockerRunner.submit` so the contract — one trailing command
-    string, the ``source /environment`` prefix, identical mount paths — can be asserted by
-    a unit test without Docker present.
+    The container contract lives here and nowhere else, so anything that needs to run
+    inside the image — a solve, a mesh inspection, a parser check — inherits it rather
+    than rebuilding it and getting one of the silent traps wrong.
     """
     return [
         "docker",
@@ -92,11 +91,88 @@ def build_argv(
         "-v",
         f"{studies_root}:{studies_root}",
         "-w",
-        str(run_dir),
+        str(work_dir),
         image,
         # Exactly one string. Anything more is consumed as $0, $1, ... (contract s.1).
-        moose_command(executable=executable, ncpus=ncpus),
+        command,
     ]
+
+
+def build_argv(
+    run_dir: Path,
+    studies_root: Path,
+    image: str = _platform.MOOSE_IMAGE,
+    executable: str = "moose-opt",
+    ncpus: int = 1,
+    user: Optional[str] = None,
+) -> List[str]:
+    """Assemble the full ``docker run`` argv for a solve.
+
+    Separated from :meth:`DockerRunner.submit` so the contract — one trailing command
+    string, the ``source /environment`` prefix, identical mount paths — can be asserted by
+    a unit test without Docker present.
+    """
+    return container_argv(
+        command=moose_command(executable=executable, ncpus=ncpus),
+        work_dir=run_dir,
+        studies_root=studies_root,
+        image=image,
+        user=user,
+    )
+
+
+def mesh_info(mesh_file: Path, studies_root: Path, timeout: float = 300.0) -> str:
+    """Ask MOOSE what it sees in a mesh file, returning its mesh-information block.
+
+    This is the authority on whether a converted mesh really carries its group names:
+    `convert.py` and a NetCDF reader can only agree with each other, whereas this is
+    libMesh's own reading of the file. `--mesh-only` reads the mesh, reports it and
+    re-emits it without solving.
+
+    Relative names only, so no host path enters the command string (contract sections 1
+    and 3).
+    """
+    mesh_file = Path(mesh_file)
+    work_dir = mesh_file.parent
+    _platform.assert_runnable_study_path(work_dir, Path(studies_root))
+
+    probe = work_dir / "_mesh_info.i"
+    probe.write_text(
+        # Minimal but complete: MOOSE needs a variable and a kernel before it will accept
+        # an input at all, even with --mesh-only.
+        "[Mesh]\n"
+        "  type = FileMesh\n"
+        f"  file = {mesh_file.name}\n"
+        "[]\n"
+        "[Variables]\n  [u]\n  []\n[]\n"
+        "[Kernels]\n  [d]\n    type = Diffusion\n    variable = u\n  []\n[]\n"
+        "[Executioner]\n  type = Steady\n[]\n"
+        "[Outputs]\n[]\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    argv = container_argv(
+        command=f"source /environment && moose-opt -i {probe.name} --mesh-only _mesh_info_out.e",
+        work_dir=work_dir,
+        studies_root=Path(studies_root),
+    )
+    try:
+        completed = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        output = (completed.stdout or "") + (completed.stderr or "")
+        if completed.returncode != 0:
+            raise DockerRunnerError(
+                f"MOOSE could not read {mesh_file.name} (exit {completed.returncode}):\n"
+                f"{output.strip()}"
+            )
+        return output
+    finally:
+        for path in (probe, work_dir / "_mesh_info_out.e"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 class DockerRunner(Runner):
@@ -115,7 +191,13 @@ class DockerRunner(Runner):
 
     # -- Runner interface -----------------------------------------------------------
 
-    def submit(self, input_file: Path, run_dir: Path, ncpus: int = 1) -> str:
+    def submit(
+        self,
+        input_file: Path,
+        run_dir: Path,
+        ncpus: int = 1,
+        mesh_file: Optional[Path] = None,
+    ) -> str:
         input_file = Path(input_file)
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -128,6 +210,18 @@ class DockerRunner(Runner):
         staged = run_dir / RUN_INPUT_NAME
         if input_file.resolve() != staged.resolve():
             shutil.copyfile(input_file, staged)
+
+        # A file mesh is referenced from the input by bare filename, so it has to sit
+        # beside it. Copying keeps decision D6's property that a run directory is
+        # self-describing — the exact mesh that produced those results stays next to them,
+        # so the run is still reproducible after the study's mesh is re-exported.
+        if mesh_file is not None:
+            mesh_file = Path(mesh_file)
+            if not mesh_file.is_file():
+                raise DockerRunnerError(f"no mesh file at {mesh_file}")
+            target = run_dir / mesh_file.name
+            if mesh_file.resolve() != target.resolve():
+                shutil.copyfile(mesh_file, target)
 
         argv = build_argv(
             run_dir=run_dir,
