@@ -8,8 +8,12 @@ dist/
 .ruff_cache/
 
 # Study run artefacts — one study = one folder (CLAUDE.md section 2.6).
-# Inputs and study.json are tracked; generated results are not.
+# study.json is tracked; everything the bridge generates from it is not.
 runs/
+# `moosebridge gen`/`run` on a study inside the repo writes input/case.i there. It is
+# generated from study.json and carries a timestamp, so committing it would produce a
+# diff on every run.
+input/
 *.e
 *.e-s*
 *_out.csv
