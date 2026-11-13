@@ -285,3 +285,65 @@ Finally, `convert()` writes a `mesh.e.groups.json` sidecar listing what it emitt
 keeps `netCDF4` out of the *validation* path — `physics/base.py` checks BC boundary names
 against the mesh's real groups by reading small JSON — and gives a human an answer to "what
 names does this mesh offer?", which `moosebridge mesh <study>` prints.
+
+## D11 — orchestration lives in `core/workflow.py`, not in the CLI
+
+**Date:** 2026-11-12 · **Status:** accepted
+
+Through Phases 1 and 2 the sequence a run performs — stage, convert the mesh, generate,
+round-trip verify, make `runs/<ts>/`, submit — lived inside `cli.cmd_run`, mixed with
+argparse and `print`. That was fine while the CLI was the only front end.
+
+Phase 3 adds a second one. A dock that re-implemented the sequence would hold a **second
+copy of decision D6's staging rules**, and D6 is exactly the kind of policy that is wrong
+for weeks before anyone notices: a study staged to the wrong place still solves, it just
+writes its results somewhere nobody looks, or fails at `docker run` with a message about a
+mount rather than about staging.
+
+So the sequence moved to `core/workflow.py`, and `cli.py` became argparse, printing and the
+wait loop. `cli.stage`, `cli.generate`, `cli.new_run_dir` and `cli.prepare_mesh` are kept as
+re-exports of the moved functions, so existing callers and tests keep resolving.
+
+**`submit()` returns as soon as the job is running** rather than waiting for it. That is the
+one real design choice here. The CLI wants to block; a Qt dock must not, because blocking
+freezes the event loop and the panel stops repainting mid-solve — including the log it is
+supposed to be tailing. Returning a `SubmittedRun` lets the CLI loop on it and the dock poll
+it from a `QTimer`, with neither shape imposed on the other.
+
+Core stays SALOME-free (§2.1): `workflow.py` imports nothing the CLI did not already.
+
+## D12 — the dock's logic lives outside the dock
+
+**Date:** 2026-11-12 · **Status:** accepted
+
+`CLAUDE.md` §6 makes Phase 3's exit criterion *"example 01 done fully from the GUI"* — a
+criterion no test can assert. Every previous phase could be closed by running something;
+this one is closed by a person clicking.
+
+Taken naively that means Phase 3's code is untested code. The response is to make the
+untestable part as small as possible:
+
+| Module | Imports | Tested by |
+|---|---|---|
+| `salome_plugin/study_builder.py` | nothing from SALOME or Qt | `tests/unit/test_study_builder.py` |
+| `salome_plugin/controller.py` | nothing from SALOME or Qt | `tests/unit/test_controller.py` |
+| `salome_plugin/group_picker.py` | SMESH, lazily | its pure logic (`role_for`, `summary`) is unit-tested against a stand-in mesh |
+| `salome_plugin/dock.py` | `qtsalome`, `SalomePyQt` | nothing — by design |
+| `salome_plugin/paravis_loader.py` | `pvsimple`/`paraview.simple` | nothing — ParaVis only exists in a session |
+
+`dock.py` reads widgets into a `FormState` and calls one controller method per button. What
+is left unverifiable is therefore "is this button connected to that method", and not any
+decision about what a study contains, which names are legal, or when a run may start.
+
+Two consequences worth stating:
+
+- **`study_builder` and `controller` sit under `salome_plugin/` but import no SALOME.**
+  That looks like a §2.1 violation and is the opposite of one: §2.1 constrains `core`, and
+  these modules are stricter than they need to be, on purpose. A unit test asserts it, so a
+  later convenience import fails the suite.
+- **The dock never re-implements a rule.** Validation is `plugin.validate()`, group-name
+  rules are `export.validate_group_names()` (D9), boundary lists come from the converter's
+  sidecar. The GUI's job is to collect input and render answers, not to have opinions.
+
+`tests/examples/05_plate_from_dock/study.json` is the dock's own output, recorded, with a
+test asserting the builder still produces it — the one thing pinning what the GUI writes.

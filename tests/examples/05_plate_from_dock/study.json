@@ -1,0 +1,85 @@
+{
+  "bcs": [
+    {
+      "boundary": "clamped",
+      "name": "hot",
+      "type": "dirichlet",
+      "units": "K",
+      "value": 500.0,
+      "variable": "T"
+    },
+    {
+      "boundary": "loaded",
+      "name": "cold",
+      "type": "dirichlet",
+      "units": "K",
+      "value": 300.0,
+      "variable": "T"
+    }
+  ],
+  "executioner": {
+    "petsc_options_iname": [
+      "-pc_type"
+    ],
+    "petsc_options_value": [
+      "lu"
+    ],
+    "solve_type": "NEWTON",
+    "type": "Steady"
+  },
+  "materials": [
+    {
+      "block": "plate",
+      "density": {
+        "units": "kg/m^3",
+        "value": 7850.0
+      },
+      "name": "steel",
+      "specific_heat": {
+        "units": "J/(kg*K)",
+        "value": 460.0
+      },
+      "thermal_conductivity": {
+        "units": "W/(m*K)",
+        "value": 45.0
+      }
+    }
+  ],
+  "mesh": {
+    "dim": 2,
+    "file": "mesh/plate.med",
+    "type": "file"
+  },
+  "name": "05_plate_from_dock",
+  "outputs": {
+    "csv": true,
+    "exodus": true
+  },
+  "physics": [
+    {
+      "boundaries": [
+        "clamped",
+        "loaded"
+      ],
+      "initial_condition": 300.0,
+      "material": "steel",
+      "type": "heat_transfer",
+      "variable": "T"
+    }
+  ],
+  "postprocessors": [
+    {
+      "name": "T_max",
+      "type": "NodalExtremeValue",
+      "value_type": "max",
+      "variable": "T"
+    },
+    {
+      "name": "T_min",
+      "type": "NodalExtremeValue",
+      "value_type": "min",
+      "variable": "T"
+    }
+  ],
+  "units": "SI"
+}

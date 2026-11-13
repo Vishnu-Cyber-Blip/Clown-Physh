@@ -360,6 +360,77 @@ warning**. The mesh filename is written bare, because `runner/docker.py` copies 
 into `runs/<ts>/` beside the input, so no absolute host path enters the generated file or
 the container command.
 
+## The SALOME plugin is registered by a loader, not by copying the package
+
+`env/install_plugin.sh` writes `~/.config/salome/Plugins/moosebridge_salome_plugins.py`,
+which puts the repo on `sys.path` and calls `moosebridge.salome_plugin.register()`. The
+package stays in the repo under version control, so an edit is live at the next SALOME
+start with no reinstall. The repo path containing spaces is harmless here — `sys.path`
+entries are Python strings. The space rule applies only to the container command.
+
+## The dock's logic is outside the dock
+
+`salome_plugin/study_builder.py` and `salome_plugin/controller.py` import **nothing** from
+SALOME or Qt, despite living under `salome_plugin/`. All the dock's decisions live there so
+they can be unit-tested; `dock.py` only reads widgets and calls one controller method per
+button. A unit test asserts both modules still import on a bare interpreter. See D12.
+
+## Example 05 is the dock's recorded output
+
+`tests/examples/05_plate_from_dock/study.json` was produced by the same
+`study_builder.build_study()` the dock's Save button calls, and a unit test asserts the
+builder still produces it byte for byte. Since the widgets cannot be asserted on in CI,
+this is the only thing pinning what a GUI-made study contains.
+
+## A GUI study is written straight into the studies root
+
+The dock creates `<studies_root>/<study name>/` and exports its mesh into that folder's
+`mesh/` subdirectory, so `workflow.stage()` is a no-op for it. A study name with a space or
+a path separator is refused while the user is still typing it, rather than at `docker run`.
+
+## ParaVis is reached as `pvsimple` inside SALOME
+
+**`pvsimple` is the name that resolves.** Measured inside `./salome shell` on this install,
+2026-11-13: `import pvsimple` succeeds. `salome_plugin/paravis_loader.py` tries it first and
+keeps `paraview.simple` as a fallback for a standalone ParaView.
+
+## `smeshBuilder` has no study-wide mesh enumerator
+
+`smesh.GetMeshes()` **does not exist** — calling it raises
+`AttributeError: 'smeshBuilder' object has no attribute 'GetMeshes'`. `GetMeshNames()` does
+exist but **takes an argument**, so it is not the enumerator its name suggests. To list the
+meshes in a study, walk the tree:
+
+```python
+component = salome.myStudy.FindComponent("SMESH")
+iterator = salome.myStudy.NewChildIterator(component)
+# children include the Hypotheses and Algorithms folders as well as meshes
+```
+
+Filter entries by `hasattr(obj, "GetMeshInfo")` — verified to admit meshes and reject both
+folders — then wrap with `smesh.Mesh(obj)` to get something carrying `ExportMED` and
+`GetGroups`. This is what `salome_plugin/group_picker.meshes_in_study()` does.
+
+## `qtsalome` is a flat module, not a package
+
+The whole of `qtsalome.py` is `QT_SALOME_VERSION=5` plus `from PyQt5.Qt import *` wrapped in
+a bare `try/except: pass`. Two consequences:
+
+1. **There are no `QtCore` / `QtGui` / `QtWidgets` submodules.** `from qtsalome import
+   QtWidgets` fails with ImportError. Every Qt class is a flat attribute:
+   `qtsalome.QDockWidget`, `qtsalome.QTimer`, `qtsalome.Qt.RightDockWidgetArea`.
+2. **A failed PyQt5 import is swallowed**, leaving an importable but *empty* module. So
+   check for a class you need (`hasattr(qtsalome, "QDockWidget")`) rather than trusting
+   that the import succeeded — `salome_plugin/dock.py` does this in `_qt()`.
+
+## `salome_pluginsmanager` imports without a GUI but cannot register
+
+Inside `./salome shell` the module imports fine, yet its module-level
+`current_plugins_manager` is `None` — only the desktop builds that singleton. `AddFunction`
+then raises `AttributeError: 'NoneType' object has no attribute 'AddFunction'`. So a
+`register()` that guards only `ImportError` still raises in a GUI-less session, which would
+take the whole Plugins menu down. `salome_plugin/__init__.py` catches both.
+
 ## Converted meshes carry a group-name sidecar
 
 `core/mesh/convert.py` writes `<mesh>.e.groups.json` listing the blocks, sidesets and

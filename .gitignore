@@ -37,6 +37,10 @@ mesh/*.e
 !tests/examples/*/mesh/*.med
 *.groups.json
 
+# Phase 3: SALOME writes these beside a study when the GUI is driven from a script.
+.salome_*
+
+
 # MemPalace per-project files (issue #185)
 mempalace.yaml
 entities.json

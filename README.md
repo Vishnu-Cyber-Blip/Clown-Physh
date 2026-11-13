@@ -76,7 +76,36 @@ Two ways the contract could have been lost silently were found and closed: SALOM
 MED export is unreadable outside SALOME, and `meshio`'s Exodus writer emits no groups at
 all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 
-**Next: Phase 3** — the SALOME dock plugin, where example 01 gets done entirely from the GUI.
+**Phase 3 — in progress.** The SALOME dock plugin: example 01 done entirely from the GUI.
+
+| Component | State |
+|---|---|
+| `core/workflow.py` — one orchestration shared by CLI and dock (D11) | ✅ done |
+| `salome_plugin/study_builder.py` — form logic, no SALOME, no Qt (D12) | ✅ done |
+| `salome_plugin/controller.py` — every button's behaviour, headlessly drivable | ✅ done |
+| `salome_plugin/group_picker.py` — SMESH meshes, groups and their Exodus roles | ✅ verified in SALOME |
+| `salome_plugin/dock.py` — five tabs: Mesh & Physics / Materials / BCs / Solver / Run | ✅ builds under real Qt |
+| `salome_plugin/paravis_loader.py` — open the result in ParaVis | ✅ `pvsimple` confirmed to resolve |
+| `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ installed and loading |
+| Example 05 — the dock's recorded output, asserted on | ✅ solves: `T_max = 500`, `T_min = 300` |
+| 302 tests (278 unit + 24 docker integration) | ✅ passing |
+| Exit criterion: example 01 set up and solved **by clicking** | ⏳ needs a human at the GUI |
+
+Three bugs were found by running inside SALOME that no amount of bare-interpreter testing
+would have caught — `qtsalome` has no `QtWidgets` submodule, `smeshBuilder` has no
+`GetMeshes()`, and `salome_pluginsmanager` imports without a GUI but cannot register. All
+three are fixed, and each is recorded atomically in
+[docs/quick-facts.md](docs/quick-facts.md).
+
+```bash
+env/install_plugin.sh          # once; then Tools > Plugins > "MOOSE Bridge"
+python3 -m moosebridge run tests/examples/05_plate_from_dock   # the same study, headless
+```
+
+The dock holds no logic of its own — see [docs/decisions.md](docs/decisions.md) D12. Every
+button is one call into `controller.py`, which imports neither SALOME nor Qt and is
+unit-tested like any other module. That keeps the part no test can reach down to the wiring
+between a widget and a method.
 
 ## Platform
 
