@@ -71,14 +71,24 @@ def beam_study() -> Study:
 
 @pytest.fixture(scope="session")
 def docker_ready() -> bool:
-    return platform.docker_available()
+    """A daemon answers *and* it holds the pinned image.
+
+    Both halves matter. On 2026-11-13 a daemon answered that had an empty image store
+    (apt's `docker.io` had taken the socket because Docker Desktop was not running), and
+    the docker-marked tests began pulling 8 GB rather than skipping. Checking the image
+    makes that a skip, which is what "this host cannot run these tests" should look like.
+    """
+    return platform.docker_available() and platform.pinned_image_available()
 
 
 @pytest.fixture(autouse=True)
 def _require_docker(request, docker_ready):
-    """Skip ``@pytest.mark.docker`` tests when no daemon answers."""
+    """Skip ``@pytest.mark.docker`` tests when the pinned solver is not available."""
     if request.node.get_closest_marker("docker") and not docker_ready:
-        pytest.skip("no usable docker client/daemon (see env/VERSIONS.md)")
+        pytest.skip(
+            "no docker daemon holding the pinned MOOSE image (see env/VERSIONS.md). "
+            "If a daemon is running, check it is Docker Desktop's and not apt's."
+        )
 
 
 @pytest.fixture(scope="session")

@@ -225,6 +225,31 @@ which shadows Docker Desktop's `/Docker/host/bin/docker` and talks to Desktop's 
 (server 28.3.0) over `/var/run/docker.sock`. The version mismatch is fine and the pinned
 MOOSE image is visible from both sides.
 
+**That only holds while Docker Desktop is running** — see the next fact.
+
+## Two docker daemons compete for the socket after a reboot
+
+The distro also has a **daemon** from apt's `docker.io` package at `/usr/bin/dockerd`, and
+its systemd unit is **enabled**, so it starts on boot. Whichever daemon reaches
+`/var/run/docker.sock` first wins:
+
+| Who answers | `docker version` server | Images |
+|---|---|---|
+| Docker Desktop (wanted) | **28.3.0** | the pinned MOOSE image, 8.05 GB |
+| apt's `dockerd` (not wanted) | **29.1.3** | **empty** |
+
+Measured 2026-11-13: after a reboot Docker Desktop had not auto-started, apt's daemon owned
+the socket, and `docker images` was empty while `docker version` answered perfectly happily.
+
+**The damage:** `platform.docker_available()` only checked that *a* daemon answers, so a run
+proceeded and began pulling 8 GB rather than erroring. Fixed —
+`platform.pinned_image_available()` now checks the image is present **by digest**, and
+`assert_solver_available()` raises with the cause named. The docker-marked tests skip
+instead of pulling.
+
+**The fix when it happens:** start Docker Desktop. Confirm with
+`docker version --format '{{.Server.Version}}'` — it must say **28.3.0**, not 29.1.3.
+
 ## Verified smoke test
 
 `tests/examples/01_plate_conduction/plate.i` is a framework-only steady diffusion case

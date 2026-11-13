@@ -472,7 +472,9 @@ def _write_names(out, variable: str, names: Sequence[str], count_dim: str) -> No
     import numpy as np
 
     var = out.createVariable(variable, "S1", (count_dim, "len_name"), fill_value="\x00")
-    padded = np.array([name.encode("ascii")[:MAX_NAME_LENGTH] for name in names], dtype=f"S{LEN_NAME}")
+    padded = np.array(
+        [name.encode("ascii")[:MAX_NAME_LENGTH] for name in names], dtype=f"S{LEN_NAME}"
+    )
     var[:] = netCDF4.stringtochar(padded)
 
 

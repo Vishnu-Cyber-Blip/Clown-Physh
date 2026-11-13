@@ -213,11 +213,9 @@ def submit(
     if verify_input:
         roundtrip_verify(staged_dir, input_file, studies_root)
 
-    if not platform.docker_available():
-        raise WorkflowError(
-            "no usable docker client. Decision D1 makes the container the primary "
-            "runner; check that Docker Desktop is running and WSL integration is on."
-        )
+    # Checks the daemon answers *and* holds the pinned image. A daemon without it would
+    # silently start an 8 GB pull instead of solving — see platform.pinned_image_available.
+    platform.assert_solver_available()
 
     run_dir = new_run_dir(staged_dir)
     runner = runner or docker_runner.DockerRunner(studies_root=studies_root)

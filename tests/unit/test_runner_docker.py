@@ -17,6 +17,62 @@ from moosebridge.core import platform
 from moosebridge.core.runner import docker as dr
 
 
+class TestSolverAvailability:
+    """A daemon answering is NOT the same as the pinned solver being usable.
+
+    Found on 2026-11-13: after a reboot, Docker Desktop had not started and the distro's
+    apt `docker.io` daemon (systemd-enabled) had taken /var/run/docker.sock with an empty
+    image store. `docker_available()` returned True, so a run began pulling 8 GB instead
+    of failing. Exactly CLAUDE.md section 8's failure mode — plausible behaviour, no error.
+    """
+
+    def test_a_daemon_without_the_pinned_image_is_refused(self, monkeypatch):
+        monkeypatch.setattr(platform, "docker_available", lambda: True)
+        monkeypatch.setattr(platform, "pinned_image_available", lambda image=None: False)
+
+        with pytest.raises(platform.PlatformError) as excinfo:
+            platform.assert_solver_available()
+
+        message = str(excinfo.value)
+        assert "does not have the pinned image" in message
+        # The message must name the cause, or the next person re-debugs it from scratch.
+        assert "Docker Desktop" in message
+        assert "8 GB" in message
+
+    def test_no_daemon_at_all_gets_a_different_message(self, monkeypatch):
+        """Two failures, two fixes, two messages — not one vague one."""
+        monkeypatch.setattr(platform, "docker_available", lambda: False)
+
+        with pytest.raises(platform.PlatformError, match="no usable docker client"):
+            platform.assert_solver_available()
+
+    def test_both_present_passes(self, monkeypatch):
+        monkeypatch.setattr(platform, "docker_available", lambda: True)
+        monkeypatch.setattr(platform, "pinned_image_available", lambda image=None: True)
+        platform.assert_solver_available()  # must not raise
+
+    def test_the_image_check_matches_by_digest(self, monkeypatch):
+        """env/VERSIONS.md: always pin by digest. A same-named moved image must not pass."""
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+
+            class Result:
+                returncode = 0
+                stdout = b"sha256:abc"
+
+            return Result()
+
+        monkeypatch.setattr(platform.shutil, "which", lambda _: "/usr/bin/docker")
+        monkeypatch.setattr(platform.subprocess, "run", fake_run)
+
+        assert platform.pinned_image_available() is True
+        assert "image" in seen["argv"] and "inspect" in seen["argv"]
+        assert platform.MOOSE_IMAGE in seen["argv"]
+        assert "@sha256:" in platform.MOOSE_IMAGE
+
+
 class TestMooseCommand:
     def test_is_a_single_string(self):
         # Contract section 1: the entrypoint is ["/bin/bash","-l","-c"], which consumes

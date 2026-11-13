@@ -143,11 +143,18 @@ def format_report(report: RunReport) -> str:
     for path in report.outputs.csv_files:
         lines.append(f"csv:    {path.name}")
 
-    if report.postprocessors:
+    # `time` is the CSV's own first column, not something [Postprocessors] declared, so it
+    # is reported as the step it belongs to rather than listed as a postprocessor.
+    values = {k: v for k, v in report.postprocessors.items() if k != "time"}
+    if values:
         lines.append("")
-        lines.append("postprocessors (final step):")
-        width = max(len(name) for name in report.postprocessors)
-        for name, value in report.postprocessors.items():
+        final_time = report.postprocessors.get("time")
+        heading = "postprocessors (final step):"
+        if final_time is not None:
+            heading = f"postprocessors (final step, time = {final_time:g}):"
+        lines.append(heading)
+        width = max(len(name) for name in values)
+        for name, value in values.items():
             if isinstance(value, float):
                 lines.append(f"  {name:<{width}}  {value:.6g}")
             else:
