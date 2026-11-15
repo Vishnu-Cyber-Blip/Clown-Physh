@@ -142,6 +142,11 @@ def read_med(path: Path) -> MeshData:
                 f"Re-export with minor=41 (MED 4.1) — see moosebridge/core/mesh/export.py."
             ) from exc
         raise ConversionError(f"{path.name} is not a readable MED file: {exc}") from exc
+    except Exception as exc:
+        # h5py raises OSError for a file that is not HDF5 at all, and meshio has its own
+        # ReadError. Whatever the cause, it is the user's file that is wrong, so it is
+        # reported as such rather than as a traceback.
+        raise ConversionError(f"{path.name} is not a readable MED file: {exc}") from exc
 
     cell_tags: Dict[int, List[str]] = dict(getattr(mesh, "cell_tags", {}) or {})
     point_tags: Dict[int, List[str]] = dict(getattr(mesh, "point_tags", {}) or {})
@@ -171,7 +176,31 @@ def read_med(path: Path) -> MeshData:
     check_orientation(data, path)
     _read_sidesets(data, typed_blocks, cell_tags, mesh_dim, path)
     _read_nodesets(data, mesh, point_tags)
+    _check_group_names(data, path)
     return data
+
+
+def _check_group_names(data: MeshData, path: Path) -> None:
+    """Hold the names read from the MED to the same rules the SMESH export applies.
+
+    `export.export_med` checks group names, but only a mesh exported through it gets that
+    check. A study that names a MED directly skipped it: a non-ASCII name then failed deep
+    in the Exodus writer with a raw UnicodeEncodeError, and a name with a space converted
+    happily and reached the input as `boundary = "my wall"`, which MOOSE reads as two
+    boundaries (audit M2). One rule set, applied on both paths.
+
+    An unnamed block is legitimate (MED's "no family") and is skipped, not reported.
+    """
+    from .export import validate_group_names
+
+    names = [name for role in data.names().values() for name in role if name]
+    problems = validate_group_names(names)
+    if problems:
+        joined = "\n  - ".join(problems)
+        raise ConversionError(
+            f"{path.name}: the mesh's group names cannot be used as MOOSE block or "
+            f"boundary names:\n  - {joined}\nRename the groups in SALOME and export again."
+        )
 
 
 def _signed_measure(points, corners, element_type: ElementType) -> Optional[float]:

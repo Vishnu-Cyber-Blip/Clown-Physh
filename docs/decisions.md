@@ -226,9 +226,9 @@ one, which would satisfy §2.1's letter while breaking its spirit.
 
 Both constraints then hold exactly as written, and the module is unit-testable against a
 stand-in object on a bare interpreter, which is where its real value sits: the group-name
-rules (length, legal characters, duplicates, collisions with `GeneratedMesh`'s reserved
-`left`/`right`/...) are pure logic that the Phase 3 dock can reuse to reject a bad name
-while the user still has the mesh open, rather than after a failed solve.
+rules (length, legal characters, duplicates) are pure logic that the Phase 3 dock can reuse
+to reject a bad name while the user still has the mesh open, rather than after a failed
+solve.
 
 A unit test asserts no forbidden module has been imported, so a later convenience import
 fails the suite.

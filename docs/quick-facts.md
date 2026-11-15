@@ -250,6 +250,53 @@ instead of pulling.
 **The fix when it happens:** start Docker Desktop. Confirm with
 `docker version --format '{{.Server.Version}}'` — it must say **28.3.0**, not 29.1.3.
 
+## The pinned-image check must come before the round-trip verify
+
+The round-trip verify is itself a `docker run`. Until 2026-11-15 `workflow.submit` verified
+first and checked for the pinned image afterwards, so the wrong-daemon case above still
+began the 8 GB pull — during verification. `platform.assert_solver_available()` is now
+called inside `verify.roundtrip` and `docker.mesh_info`, and before `generate()` in
+`submit()`. Anything new that starts a container must call it first.
+
+## Cancelling a run means `docker kill`, not signalling the client
+
+Terminating the `docker` client does not stop MOOSE: the image runs `bash` as PID 1, which
+ignores SIGTERM. Measured: the client hung 30 s and the container kept solving. Every solve
+is started with `--name moosebridge-<study>-<run ts>` and `DockerRunner.cancel()` kills
+that name. To clean up by hand: `docker ps --filter name=moosebridge-` then `docker kill`.
+
+## `smesh.Mesh(obj)` creates a mesh when given geometry
+
+`smeshBuilder.Mesh(obj)` is not a pure wrapper. Given an `SMESH_Mesh` it wraps it; given a
+**geometry** object it creates a new, empty mesh on that shape in the study. Measured on
+9.16: the mesh list went from `[]` to `['audit_box']`. `hasattr(obj, "GetMeshInfo")` does
+not tell them apart either — an SMESH group has it too. Narrow first:
+`obj._narrow(SMESH.SMESH_Mesh)` is `None` for anything that is not a mesh. This is what
+`group_picker.as_smesh_mesh()` does.
+
+## FINITE strain needs the finite-strain stress material
+
+`strain = FINITE` in `Physics/SolidMechanics/QuasiStatic` with `ComputeLinearElasticStress`
+is a hard error in the solver ("only works for small strains"). The pair that works is
+`FINITE` + `ComputeFiniteStrainElasticStress`; `solid_mechanics.STRESS_MATERIAL` holds the
+mapping.
+
+## One naming rule, defined in `core/study.py`
+
+`NAME_PATTERN` (`^[A-Za-z_][A-Za-z0-9_.-]*$`) is the rule for anything written into the
+input as a block name or unquoted value: SMESH group names, and BC, material, postprocessor
+and variable names. The schema carries the same string and a test asserts they match.
+`left`, `top` and the other GeneratedMesh names are ordinary group names — the earlier
+reserved-name rule was removed. `STUDY_NAME_PATTERN` is the rule for a study's folder name;
+it forbids a leading dot, so `.` and `..` cannot be study names.
+
+## The dock's "Starting guess" is not a boundary condition
+
+The first tab's temperature field sets `initial_condition`, which a steady solve does not
+depend on. A study with that field at 300 K and a single 500 K boundary solves to 500 K
+everywhere and shows in ParaVis as a one-colour plate. Every temperature that should hold
+in the result is a row on the BCs tab; a gradient needs at least two.
+
 ## Verified smoke test
 
 `tests/examples/01_plate_conduction/plate.i` is a framework-only steady diffusion case

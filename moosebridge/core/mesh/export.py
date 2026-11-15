@@ -9,7 +9,9 @@ this module stays unit-testable against a stand-in object (decision D8).
 
 The group-name rules live here rather than after the fact because a name problem is far
 cheaper to report while the user still has the mesh open in SALOME than after a MOOSE run
-fails on a name it never received.
+fails on a name it never received. `convert.read_med` applies the same rules, so a MED that
+reaches the bridge without passing through `export_med` — a study naming one directly — is
+held to them too.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Any, List, Optional, Sequence
 
-from ..study import GENERATED_MESH_BOUNDARIES
+from ..study import NAME_PATTERN
 
 #: MED minor version to export. **Do not pass SALOME's default instead.**
 #:
@@ -40,13 +42,14 @@ MAX_NAME_LENGTH = 32
 
 #: MOOSE block and boundary names reach HIT unquoted, so keep them to characters that need
 #: no quoting and that read back identically.
-_LEGAL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
-
-#: Names MOOSE's own GeneratedMesh creates. A real group sharing one of these would be
-#: ambiguous in any study that could also use a generated mesh.
-RESERVED_NAMES = frozenset(
-    name for names in GENERATED_MESH_BOUNDARIES.values() for name in names
-)
+#:
+#: `left`, `right`, `top`, `bottom`, `front` and `back` are ordinary names here. An earlier
+#: version refused them because MOOSE's GeneratedMesh creates boundaries with those names,
+#: but a study has either a generated mesh or a file mesh, never both, so there is nothing
+#: to confuse them with — and they are the names people most often give a boundary. The
+#: rule was also applied on the dock path only, so the same mesh was refused in the GUI
+#: and accepted by the CLI (audit M3).
+_LEGAL_NAME = re.compile(NAME_PATTERN)
 
 
 class MeshExportError(RuntimeError):
@@ -79,11 +82,6 @@ def validate_group_names(names: Sequence[str]) -> List[str]:
                 f"group '{text}' is not a usable MOOSE name. Use a letter or underscore "
                 f"first, then letters, digits, underscore, dot or hyphen — the name is "
                 f"written into the input file unquoted"
-            )
-        if text in RESERVED_NAMES:
-            problems.append(
-                f"group '{text}' collides with a name MOOSE's GeneratedMesh creates "
-                f"({', '.join(sorted(RESERVED_NAMES))}); choose a distinct name"
             )
         key = text.lower()
         if key in seen and seen[key] != text:

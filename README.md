@@ -89,7 +89,8 @@ all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 | `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ entry confirmed in Tools ▸ Plugins |
 | `env/session_check.sh` — post-reboot readiness, 6 checks | ✅ 6/6 |
 | Example 05 — the dock's recorded output, asserted on | ✅ solves: `T_max = 500`, `T_min = 300` |
-| 302 tests (278 unit + 24 docker integration) | ✅ passing |
+| 373 tests (347 unit + 26 docker integration) | ✅ passing |
+| Audit of 2026-11-15 — [docs/audit-2026-11-15.md](docs/audit-2026-11-15.md) | 16 of 53 findings fixed; the rest are listed there |
 | Exit criterion: example 01 set up and solved **by clicking** | ⏳ needs a human at the GUI |
 
 Four bugs were found by running inside SALOME that no amount of bare-interpreter testing

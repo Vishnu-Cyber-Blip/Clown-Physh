@@ -44,6 +44,18 @@ class WorkflowError(RuntimeError):
 # -- staging --------------------------------------------------------------------------
 
 
+def study_dir_of(path: Path) -> Path:
+    """The study *folder* for a path that may be the folder or its ``study.json``.
+
+    ``Study.load`` accepts either, and the CLI's help offers either, so everything that
+    then builds paths under the study (``input/``, ``runs/``, the mesh) has to agree on
+    which one it holds. Without this, ``gen <study>/study.json`` tried to create
+    ``study.json/input/`` (audit R4).
+    """
+    path = Path(path)
+    return path.parent if path.is_file() else path
+
+
 def stage(study_dir: Path, studies_root: Path) -> Path:
     """Return the study's location under *studies_root*, copying it there if needed.
 
@@ -52,7 +64,7 @@ def stage(study_dir: Path, studies_root: Path) -> Path:
     along with the mesh it names: the studies root is the only directory bind-mounted into
     the container, so a mesh left behind in the repo would be invisible to MOOSE.
     """
-    study_dir = Path(study_dir).resolve()
+    study_dir = study_dir_of(study_dir).resolve()
     studies_root = Path(studies_root).resolve()
 
     try:
@@ -64,10 +76,18 @@ def stage(study_dir: Path, studies_root: Path) -> Path:
 
     study = Study.load(study_dir)
     target = studies_root / study.name
+    # Checked before anything is created. Checking afterwards let a study named `..`
+    # copy its study.json into the *parent* of the studies root and only then be refused.
+    target = platform.assert_runnable_study_path(target, studies_root)
+    if target == studies_root:
+        raise WorkflowError(
+            f"study name '{study.name}' resolves to the studies root itself; give the "
+            "study a real name."
+        )
     target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(study_dir / STUDY_FILENAME, target / STUDY_FILENAME)
     _stage_mesh(study, target)
-    return platform.assert_runnable_study_path(target, studies_root)
+    return target
 
 
 def _stage_mesh(study: Study, target_dir: Path) -> None:
@@ -128,6 +148,7 @@ def prepare_mesh(study_dir: Path) -> Optional[Path]:
     """
     from .mesh.convert import ensure_exodus
 
+    study_dir = study_dir_of(study_dir)
     study = Study.load(study_dir)
     source = study.mesh_file()
     if source is None:
@@ -142,6 +163,7 @@ def prepare_mesh(study_dir: Path) -> Optional[Path]:
 
 def generate(study_dir: Path) -> Path:
     """Write ``input/case.i`` from ``study.json``, returning its path."""
+    study_dir = study_dir_of(study_dir)
     prepare_mesh(study_dir)
     study = Study.load(study_dir)
     plugins = physics.plugins_for(study.physics)
@@ -209,13 +231,14 @@ def submit(
     staged_dir = stage(study_dir, studies_root)
     platform.assert_runnable_study_path(staged_dir, studies_root)
 
+    # Checks the daemon answers *and* holds the pinned image. A daemon without it would
+    # silently start an 8 GB pull instead of solving — see platform.pinned_image_available.
+    # It has to come before the round-trip verify, which is itself a `docker run`.
+    platform.assert_solver_available()
+
     input_file = generate(staged_dir)
     if verify_input:
         roundtrip_verify(staged_dir, input_file, studies_root)
-
-    # Checks the daemon answers *and* holds the pinned image. A daemon without it would
-    # silently start an 8 GB pull instead of solving — see platform.pinned_image_available.
-    platform.assert_solver_available()
 
     run_dir = new_run_dir(staged_dir)
     runner = runner or docker_runner.DockerRunner(studies_root=studies_root)

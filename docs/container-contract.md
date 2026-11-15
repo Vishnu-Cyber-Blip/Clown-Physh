@@ -68,6 +68,17 @@ docker run --rm \
 - Keep the studies root **free of spaces**. `runner/docker.py` must build argv as a list for
   `subprocess` without `shell=True` — never an interpolated string.
 
+### Stopping a run: kill the container, not the client
+
+`runner/docker.py` adds `--name moosebridge-<study>-<run timestamp>` to every solve, and
+`cancel()` runs `docker kill <name>`.
+
+Signalling the `docker` client does **not** stop the solve. The image runs `bash` as PID 1,
+and PID 1 ignores SIGTERM. Measured 2026-11-15: after `terminate()` the client hung for the
+full 30 s wait, was killed, and the container was still running — while the job was
+reported as cancelled. A killed container makes the client exit 137, so the runner records
+that the cancel was requested and reports `CANCELLED` rather than a solver failure.
+
 ## 4. MOOSE writes output beside the INPUT file, not into the working directory
 
 `-w` sets the working directory but does **not** decide where results land. MOOSE resolves

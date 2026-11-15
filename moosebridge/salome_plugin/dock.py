@@ -66,6 +66,29 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
     """Create the dock widget. Imported lazily so a Qt-less session can load this module."""
     qt = _qt()
 
+    def guarded(method):
+        """Wrap a slot so an exception becomes a status message instead of escaping.
+
+        PyQt5 treats an exception that leaves a slot as fatal unless an excepthook says
+        otherwise, so one unguarded ``float("abc")`` could take SALOME down with it. Extra
+        signal arguments (``clicked`` sends a bool) are trimmed to what the slot accepts.
+        """
+        accepted = method.__code__.co_argcount - 1
+
+        def slot(self, *args):
+            try:
+                return method(self, *args[:accepted])
+            except Exception as exc:  # reported, never raised into the Qt event loop
+                try:
+                    self.status.setText(f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    pass
+                return None
+
+        slot.__name__ = method.__name__
+        slot.__doc__ = method.__doc__
+        return slot
+
     class MooseBridgeDock(qt.QDockWidget):
         """Five tabs over one controller."""
 
@@ -141,7 +164,15 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             self.ic_spin.setRange(0.0, 1e9)
             self.ic_spin.setValue(300.0)
             self.ic_spin.setSuffix(" K")
-            form.addRow("Initial condition", self.ic_spin)
+            self.ic_spin.setToolTip(
+                "Only where the solver starts from. A steady solve does not depend on it, "
+                "so this is NOT the cold-side temperature — every temperature that should "
+                "hold in the result is a row on the BCs tab."
+            )
+            # Named for what it does. As "Initial condition" it read like one end of the
+            # temperature range, and three GUI studies in a row were set up with 300 K
+            # here and a single 500 K boundary — which solves to 500 K everywhere.
+            form.addRow("Starting guess (not a BC)", self.ic_spin)
 
             export = qt.QPushButton("Export mesh to the study")
             export.setToolTip(
@@ -256,6 +287,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
 
             return page
 
+        @guarded
         def _on_bc_boundary_changed(self, boundary: str) -> None:
             """Propose a distinct name for the newly chosen boundary.
 
@@ -313,7 +345,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             buttons = qt.QHBoxLayout()
             validate = qt.QPushButton("Validate")
             save = qt.QPushButton("Save study.json")
-            run = qt.QPushButton("Run")
+            run = self.run_button = qt.QPushButton("Run")
             self.cancel_button = qt.QPushButton("Cancel")
             self.cancel_button.setEnabled(False)
             validate.clicked.connect(self._on_validate)
@@ -394,6 +426,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
 
         # -- slots -----------------------------------------------------------------
 
+        @guarded
         def _on_refresh_meshes(self) -> None:
             from . import group_picker
 
@@ -407,6 +440,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             if not self._meshes:
                 self.status.setText("no SMESH meshes in this study")
 
+        @guarded
         def _on_mesh_chosen(self, index: int) -> None:
             if not (0 <= index < len(self._meshes)):
                 return
@@ -415,6 +449,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             self._refresh_choices()
             self._report(result)
 
+        @guarded
         def _on_use_selected(self) -> None:
             from . import group_picker
 
@@ -431,6 +466,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             self._refresh_choices()
             self._report(result)
 
+        @guarded
         def _on_export(self) -> None:
             self._sync_form()
             result = self.controller.export_mesh()
@@ -451,6 +487,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             described = ", ".join(f"{bc.name} on {bc.boundary} = {bc.value:g} K" for bc in rows)
             return f"{len(rows)} BC{'s' if len(rows) != 1 else ''}: {described}"
 
+        @guarded
         def _on_add_bc(self) -> None:
             boundary = self.bc_boundary.currentText()
             if not boundary:
@@ -461,24 +498,37 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             for column, text in enumerate(
                 (self.bc_name.text(), boundary, str(self.bc_value.value()))
             ):
-                self.bc_table.setItem(row, column, qt.QTableWidgetItem(text))
+                item = qt.QTableWidgetItem(text)
+                # Read-only: the table is a record of what was added. An edited cell is
+                # never re-checked, and free text in the value column cannot be a number.
+                item.setFlags(item.flags() & ~qt.Qt.ItemIsEditable)
+                self.bc_table.setItem(row, column, item)
             self.status.setText(self._bc_summary())
 
+        @guarded
         def _on_remove_bc(self) -> None:
             row = self.bc_table.currentRow()
             if row >= 0:
                 self.bc_table.removeRow(row)
             self.status.setText(self._bc_summary())
 
+        @guarded
         def _on_validate(self) -> None:
             self._sync_form()
             self._report(self.controller.validate())
 
+        @guarded
         def _on_save(self) -> None:
             self._sync_form()
             self._report(self.controller.save())
 
+        @guarded
         def _on_run(self) -> None:
+            if self.controller.is_running():
+                # Checked before the log is cleared, so a stray click cannot wipe the
+                # output of the solve that is still going.
+                self._report(self.controller.run())
+                return
             self._sync_form()
             self.log_view.clear()
             result = self.controller.run(
@@ -486,14 +536,19 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
                 verify_input=self.verify_check.isChecked(),
             )
             self._report(result)
+            for warning in result.warnings:
+                self.log_view.appendPlainText(f"! {warning}")
             if result.ok:
+                self.run_button.setEnabled(False)
                 self.cancel_button.setEnabled(True)
                 self.paravis_button.setEnabled(False)
                 self._timer.start()
 
+        @guarded
         def _on_cancel(self) -> None:
             self._report(self.controller.cancel())
 
+        @guarded
         def _on_tick(self) -> None:
             tick = self.controller.poll()
             if tick["new_text"]:
@@ -503,10 +558,14 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
 
             self._timer.stop()
             self.cancel_button.setEnabled(False)
+            self.run_button.setEnabled(True)
             summary = self.controller.summarise()
             self._report(summary)
+            for warning in summary.warnings:
+                self.log_view.appendPlainText(f"! {warning}")
             self.paravis_button.setEnabled(summary.data.get("exodus") is not None)
 
+        @guarded
         def _on_paravis(self) -> None:
             self._report(self.controller.open_in_paravis())
 

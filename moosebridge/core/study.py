@@ -31,6 +31,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 STUDY_FILENAME = "study.json"
+
+#: The one rule for a name that is written into a MOOSE input as a block name or an
+#: unquoted value: a mesh group, a boundary condition, a material, a postprocessor, a
+#: variable. Defined once here; ``study.schema.json`` carries the same string (a test
+#: asserts they match), ``mesh/export.py`` applies it to SMESH groups, and the dock reuses
+#: it — so the CLI path and the GUI path cannot disagree about what is legal.
+NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_.-]*$"
+
+#: A study's name becomes a folder under the studies root. It may start with a digit
+#: (``01_plate_conduction``) but not with a dot, which rules out ``.`` and ``..`` — names
+#: that would resolve to the root itself or to its parent.
+STUDY_NAME_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
 SCHEMA_PATH = Path(__file__).with_name("schema") / "study.schema.json"
 
 

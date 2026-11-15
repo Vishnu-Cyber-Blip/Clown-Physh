@@ -14,13 +14,14 @@ the dock (decision D9) applies one level up.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from ..core import physics, platform
 from ..core.mesh import export as mesh_export
-from ..core.study import Study, StudyError
+from ..core.study import STUDY_NAME_PATTERN, Study, StudyError, validate_against_schema
 
 #: What a GUI-created study's mesh is called inside its folder. A study owns its mesh
 #: (section 2.6), so the dock exports into the study rather than referring outward.
@@ -158,7 +159,7 @@ def build_study(form: FormState) -> Study:
             },
         ]
 
-    return Study(
+    study = Study(
         name=str(form.name).strip(),
         units="SI",
         mesh=mesh,
@@ -169,6 +170,14 @@ def build_study(form: FormState) -> Study:
         postprocessors=postprocessors,
         outputs={"exodus": True, "csv": True},
     )
+
+    # The same schema `Study.load` applies, run before anything is written — so the dock
+    # cannot save a study.json that the CLI, or its own Run button, would then refuse.
+    try:
+        validate_against_schema(study.to_dict())
+    except StudyError as exc:
+        raise StudyBuildError(str(exc)) from exc
+    return study
 
 
 def write_study(form: FormState, directory: Path) -> Path:
@@ -189,9 +198,8 @@ def problems(study: Study, group_names: Optional[Sequence[str]] = None) -> List[
     Two independent sources, because they catch different things at different times:
 
     * **Group names** (`mesh_export.validate_group_names`) — whether the names *can*
-      carry the section 2.4 contract at all: length, legal characters, duplicates,
-      collisions with GeneratedMesh's reserved names. Checkable the moment a mesh is
-      picked, before anything is exported.
+      carry the section 2.4 contract at all: length, legal characters, duplicates.
+      Checkable the moment a mesh is picked, before anything is exported.
     * **The physics plugins** (`plugin.validate`) — whether this particular problem is
       well posed, and whether every BC names a boundary the mesh really provides.
 
@@ -267,6 +275,14 @@ def studies_root_target(name: str, studies_root: Optional[Path] = None) -> Path:
     # assert_runnable_study_path checks containment and the space rule. The folder need
     # not exist yet — it resolves lexically.
     platform.assert_runnable_study_path(target, root)
+    # The schema's own rule, applied while the user is still typing. Without it a name
+    # such as `a(1)` passed here, the mesh was exported into that folder, and the study
+    # was refused only when Run tried to load it; `.` resolved to the studies root itself.
+    if not re.match(STUDY_NAME_PATTERN, clean):
+        raise StudyBuildError(
+            f"study name '{clean}' is not usable as a folder name here: use letters, "
+            "digits, underscore, dot or hyphen, and do not start with a dot"
+        )
     return target
 
 

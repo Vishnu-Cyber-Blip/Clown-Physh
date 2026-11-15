@@ -15,6 +15,7 @@ import pytest
 
 from moosebridge.core import platform
 from moosebridge.core.runner import docker as dr
+from moosebridge.core.runner.base import JobState
 
 
 class TestSolverAvailability:
@@ -145,6 +146,93 @@ class TestBuildArgv:
 
     def test_ncpus_reaches_the_command(self):
         assert "mpiexec -n 2" in self._argv(ncpus=2)[-1]
+
+
+class TestCancellation:
+    """Cancel must stop the *container*; signalling the docker client does not.
+
+    Measured 2026-11-15 with this runner's own argv: after `terminate()` the client hung
+    for 30 s and the container was still running afterwards, while the job was reported as
+    cancelled (audit R2). A named container and `docker kill` is the fix.
+    """
+
+    def test_a_named_container_puts_the_name_in_argv(self):
+        argv = dr.container_argv(
+            "true", PurePosixPath("/mnt/d/studies/s/runs/ts1"), PurePosixPath("/mnt/d/studies"),
+            user="1000:1000", name="moosebridge-s-ts1",
+        )
+        assert argv[argv.index("--name") + 1] == "moosebridge-s-ts1"
+        # The contract is unchanged: image then exactly one command string, last.
+        assert argv[-2] == platform.MOOSE_IMAGE
+        assert argv[-1] == "true"
+
+    def test_no_name_means_no_flag(self):
+        argv = dr.container_argv(
+            "true", PurePosixPath("/mnt/d/studies/s"), PurePosixPath("/mnt/d/studies"),
+            user="1000:1000",
+        )
+        assert "--name" not in argv
+
+    def test_the_name_is_unique_per_run_and_docker_legal(self):
+        import re
+
+        a = dr.container_name_for(PurePosixPath("/mnt/d/studies/plate/runs/20261115T065850Z"))
+        b = dr.container_name_for(PurePosixPath("/mnt/d/studies/plate/runs/20261115T065851Z"))
+        assert a == "moosebridge-plate-20261115T065850Z"
+        assert a != b
+        assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", a)
+
+    def _runner_with_fake_job(self, tmp_path, monkeypatch, exit_code):
+        class FakeProcess:
+            def __init__(self):
+                self.code = None
+                self.killed = False
+
+            def poll(self):
+                return self.code
+
+            def wait(self, timeout=None):
+                return self.code
+
+            def kill(self):
+                self.killed = True
+
+        process = FakeProcess()
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            process.code = exit_code  # killing the container makes the client exit
+
+            class Done:
+                returncode = 0
+
+            return Done()
+
+        monkeypatch.setattr(dr.subprocess, "run", fake_run)
+        runner = dr.DockerRunner(studies_root=tmp_path)
+        runner._jobs["ts1"] = dr._Job(
+            process=process, run_dir=tmp_path, argv=[], container_name="moosebridge-s-ts1"
+        )
+        return runner, process, calls
+
+    def test_cancel_kills_the_container_by_name(self, tmp_path, monkeypatch):
+        runner, _process, calls = self._runner_with_fake_job(tmp_path, monkeypatch, 137)
+        runner.cancel("ts1")
+        assert calls == [["docker", "kill", "moosebridge-s-ts1"]]
+
+    def test_a_cancelled_job_is_reported_as_cancelled_not_failed(self, tmp_path, monkeypatch):
+        """A killed container exits 137, which would otherwise read as a solver failure."""
+        runner, _process, _calls = self._runner_with_fake_job(tmp_path, monkeypatch, 137)
+        runner.cancel("ts1")
+        assert runner.status("ts1").state is JobState.CANCELLED
+
+    def test_cancelling_a_finished_job_does_nothing(self, tmp_path, monkeypatch):
+        runner, process, calls = self._runner_with_fake_job(tmp_path, monkeypatch, 0)
+        process.code = 0
+        runner.cancel("ts1")
+        assert calls == []
+        assert runner.status("ts1").state is JobState.FINISHED
 
 
 class TestSubmitGuards:

@@ -13,8 +13,8 @@ the exercise. Pass an output directory to also write the MED directly, which is 
 committed one was produced.
 
 Group names are the contract (CLAUDE.md section 2.4), so they are chosen to be real user
-names rather than anything MOOSE invents — and deliberately not GeneratedMesh's reserved
-left/right/top/bottom, which core/mesh/export.py refuses as ambiguous.
+names rather than anything MOOSE invents — and deliberately not GeneratedMesh's
+left/right/top/bottom, so a name that shows up in MOOSE can only have come from SMESH.
 """
 
 import sys

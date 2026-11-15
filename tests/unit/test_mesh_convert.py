@@ -277,7 +277,8 @@ class TestReadErrors:
     def test_not_a_med_file(self, tmp_path):
         bogus = tmp_path / "bogus.med"
         bogus.write_text("this is not HDF5", encoding="utf-8")
-        with pytest.raises(Exception):
+        # ConversionError specifically: h5py's raw OSError used to escape as a traceback.
+        with pytest.raises(convert.ConversionError, match="not a readable MED file"):
             convert.read_med(bogus)
 
     def test_over_long_name_is_refused(self, tmp_path):
@@ -296,6 +297,42 @@ class TestReadErrors:
         orphan.write_bytes(b"\x00")
         with pytest.raises(convert.ConversionError, match="sidecar"):
             convert.group_names(orphan)
+
+
+class TestGroupNamesAreCheckedOnTheConverterPath:
+    """A MED named directly by a study never went through export_med's name check.
+
+    Reproduced 2026-11-15: a block called `évier` failed in the Exodus writer with a raw
+    UnicodeEncodeError, and a sideset called `my wall` converted and reached the input as
+    `boundary = "my wall"` — which MOOSE reads as two boundaries (audit M2).
+    """
+
+    def _data(self, block="bar", sideset="wall"):
+        tetra = elements.SUPPORTED["tetra"]
+        points = np.array([[0.0, 0, 0], [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]])
+        return convert.MeshData(
+            points=points,
+            dim=3,
+            blocks=[convert.ElementBlock(block, tetra, np.array([[0, 1, 2, 3]]))],
+            sidesets=[convert.SideSet(sideset, [(0, 1)])],
+        )
+
+    def test_good_names_pass(self):
+        convert._check_group_names(self._data(), Path("m.med"))
+
+    def test_an_unnamed_block_is_not_a_problem(self):
+        convert._check_group_names(self._data(block=""), Path("m.med"))
+
+    def test_a_name_with_a_space_is_refused(self):
+        with pytest.raises(convert.ConversionError, match="my wall"):
+            convert._check_group_names(self._data(sideset="my wall"), Path("m.med"))
+
+    def test_a_non_ascii_name_is_refused_with_a_message(self):
+        with pytest.raises(convert.ConversionError, match="Rename the groups"):
+            convert._check_group_names(self._data(block="évier"), Path("m.med"))
+
+    def test_everyday_names_are_fine(self):
+        convert._check_group_names(self._data(block="top", sideset="left"), Path("m.med"))
 
 
 class TestConvertEntryPoint:

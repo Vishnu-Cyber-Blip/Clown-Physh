@@ -22,8 +22,17 @@ class TestDiscovery:
         assert physics.get("heat_transfer") is HeatTransfer
 
     def test_unknown_name_lists_what_is_available(self):
-        with pytest.raises(KeyError, match="heat_transfer"):
+        # StudyError, so the CLI and the dock report it as a message, not a traceback.
+        from moosebridge.core.study import StudyError
+
+        with pytest.raises(StudyError, match="heat_transfer"):
             physics.get("magnetostatics")
+
+    def test_a_physics_entry_without_a_type_is_a_study_error(self):
+        from moosebridge.core.study import StudyError
+
+        with pytest.raises(StudyError, match="needs a 'type'"):
+            physics.plugins_for([{"variable": "T"}])
 
     def test_plugins_for_passes_settings_through(self, beam_study):
         built = physics.plugins_for(beam_study.physics)
@@ -230,6 +239,19 @@ class TestSolidMechanicsHit:
         assert materials["steel_elasticity"]["youngs_modulus"] == 210000000000.0
         assert materials["steel_elasticity"]["poissons_ratio"] == 0.3
         assert materials["steel_stress"]["type"] == "ComputeLinearElasticStress"
+
+    def test_finite_strain_gets_the_finite_strain_stress_material(self, beam_study):
+        """The stress material must match the strain formulation.
+
+        FINITE strain with ComputeLinearElasticStress validated, round-tripped, and then
+        stopped in the solver ("only works for small strains"). Measured 2026-11-15.
+        """
+        settings = dict(beam_study.physics[0], strain="FINITE")
+        plugin = SolidMechanics(settings)
+        assert plugin.validate(beam_study) == []
+        hit = plugin.to_hit(beam_study)
+        assert hit["Materials"]["steel_stress"]["type"] == "ComputeFiniteStrainElasticStress"
+        assert hit["Physics"]["SolidMechanics"]["QuasiStatic"]["all"]["strain"] == "FINITE"
 
     @pytest.mark.parametrize(
         "dim,expected",

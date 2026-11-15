@@ -72,6 +72,17 @@ class DockController:
         self.mesh: Any = None
         self.submitted: Optional[workflow.SubmittedRun] = None
         self._log_position = 0
+        #: Advisories from the last run(), kept so the final report can repeat them.
+        self._run_warnings: List[str] = []
+
+    def is_running(self) -> bool:
+        """True while a submitted solve has not finished."""
+        if self.submitted is None:
+            return False
+        try:
+            return self.submitted.status().state.value == "running"
+        except Exception:
+            return False
 
     # -- mesh ------------------------------------------------------------------------
 
@@ -241,7 +252,19 @@ class DockController:
         Goes through `workflow.submit()`, which is the same path `moosebridge run` takes —
         including decision D6's staging rules. The dock must not re-implement that
         sequence (decision D11).
+
+        One solve at a time: a second submission would replace ``self.submitted`` and leave
+        the first job running with nothing able to follow or cancel it.
         """
+        if self.is_running():
+            return Result(
+                ok=False,
+                message=(
+                    f"a solve is already running in {self.submitted.run_dir.name}. "
+                    "Wait for it to finish, or press Cancel first."
+                ),
+            )
+
         saved = self.save()
         if not saved.ok:
             return saved
@@ -261,6 +284,7 @@ class DockController:
             return Result(ok=False, message=str(exc))
 
         self._log_position = 0
+        self._run_warnings = list(checked.warnings)
         return Result(
             ok=True,
             message=f"solving in {self.submitted.run_dir.name}",
@@ -288,7 +312,8 @@ class DockController:
                 handle.seek(self._log_position)
                 chunk = handle.read()
                 self._log_position = handle.tell()
-            new_text = chunk.decode("utf-8", errors="replace")
+            # MOOSE colours its residuals; a text widget would show the raw escape codes.
+            new_text = report_mod.strip_ansi(chunk.decode("utf-8", errors="replace"))
 
         running = status.state.value == "running"
         progress = report_mod.parse_log(log_path) if log_path.is_file() else None
@@ -310,6 +335,10 @@ class DockController:
         return Result(
             ok=summary.ok,
             message=report_mod.format_report(summary),
+            # Repeated here on purpose. The warning shown when Run was pressed is replaced
+            # by this report when the solve ends — which is exactly when a user looking at
+            # a uniform field needs to be told why (2026-11-15, three studies in a row).
+            warnings=list(self._run_warnings),
             data={
                 "report": summary,
                 "exodus": summary.outputs.exodus,

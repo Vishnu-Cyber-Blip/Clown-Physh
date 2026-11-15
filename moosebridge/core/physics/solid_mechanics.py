@@ -27,6 +27,12 @@ from .base import (
 #: Displacement variable names by dimension.
 _DISPLACEMENTS = ("disp_x", "disp_y", "disp_z")
 
+#: Stress material per strain formulation. The two must agree or MOOSE refuses the input.
+STRESS_MATERIAL = {
+    "SMALL": "ComputeLinearElasticStress",
+    "FINITE": "ComputeFiniteStrainElasticStress",
+}
+
 
 class SolidMechanics(PhysicsPlugin):
     """Static stress analysis via the QuasiStatic solid mechanics action."""
@@ -71,7 +77,12 @@ class SolidMechanics(PhysicsPlugin):
             "youngs_modulus": material_value(material, "youngs_modulus"),
             "poissons_ratio": material_value(material, "poissons_ratio"),
         }
-        stress: Dict[str, Any] = {"type": "ComputeLinearElasticStress"}
+        # The stress material has to match the strain formulation. Pairing FINITE strain
+        # with ComputeLinearElasticStress passes validation and round-trips, then stops in
+        # the solver: "This linear elastic stress calculation only works for small
+        # strains; use ComputeFiniteStrainElasticStress" (measured, audit R3).
+        strain = str(self.settings.get("strain", self.DEFAULT_STRAIN))
+        stress: Dict[str, Any] = {"type": STRESS_MATERIAL.get(strain, STRESS_MATERIAL["SMALL"])}
         if "block" in material:
             elasticity["block"] = material["block"]
             stress["block"] = material["block"]
@@ -100,7 +111,7 @@ class SolidMechanics(PhysicsPlugin):
             )
 
         strain = str(self.settings.get("strain", self.DEFAULT_STRAIN))
-        if strain not in ("SMALL", "FINITE"):
+        if strain not in STRESS_MATERIAL:
             problems.append(
                 f"strain is '{strain}'; the QuasiStatic action accepts only SMALL or FINITE"
             )

@@ -21,9 +21,9 @@ out by name:
     bar_hex8.med    3D hexahedra
     plate_quad4.med 2D quadrangles
 
-Group names are deliberately *not* GeneratedMesh's reserved left/right/top/bottom/back/
-front. Real user group names are the thing under test, and core/mesh/export.py rejects the
-reserved ones as ambiguous.
+Group names are deliberately *not* GeneratedMesh's left/right/top/bottom/back/front. Those
+are legal group names, but real user names are the thing under test: a fixture that reused
+MOOSE's own names could not show that a name came from SMESH rather than from MOOSE.
 """
 
 import sys

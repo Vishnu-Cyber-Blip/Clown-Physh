@@ -141,6 +141,9 @@ def roundtrip(
     work_dir = input_file.parent
     root = Path(studies_root) if studies_root else _platform.studies_root()
     _platform.assert_runnable_study_path(work_dir, root)
+    # Before the container, not after: this function *is* a `docker run`, so a daemon
+    # without the pinned image would start the 8 GB pull right here (audit R1).
+    _platform.assert_solver_available(image)
 
     script_path = work_dir / _SCRIPT_NAME
     result_path = work_dir / _RESULT_NAME
@@ -167,9 +170,17 @@ def roundtrip(
     ]
 
     try:
-        completed = subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout, check=False
-        )
+        try:
+            completed = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise VerificationError(
+                f"the in-container pyhit parse of {input_file.name} did not finish within "
+                f"{timeout:g} s. Check that Docker Desktop is responsive."
+            ) from exc
+        except OSError as exc:
+            raise VerificationError(f"could not start docker for the round-trip: {exc}") from exc
         output = (completed.stdout or "") + (completed.stderr or "")
         if completed.returncode != 0:
             raise VerificationError(

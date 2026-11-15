@@ -6,12 +6,19 @@
   "type": "object",
   "required": ["name", "mesh", "physics", "executioner"],
   "additionalProperties": false,
+  "definitions": {
+    "hitName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+      "description": "A name that becomes a HIT block name or an unquoted value: a letter or underscore, then letters, digits, underscore, dot or hyphen. A space would produce an unparseable block header. Kept identical to NAME_PATTERN in core/study.py, which mesh/export.py applies to SMESH group names."
+    }
+  },
   "properties": {
     "name": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9_.-]+$",
-      "description": "Study identifier. No spaces: it becomes a directory name under the studies root, which must stay space-free (docs/container-contract.md section 3)."
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+      "description": "Study identifier. No spaces: it becomes a directory name under the studies root, which must stay space-free (docs/container-contract.md section 3). It may not start with a dot, which excludes '.' and '..' — names that would resolve to the studies root or its parent. Kept identical to STUDY_NAME_PATTERN in core/study.py."
     },
     "units": {
       "type": "string",
@@ -66,7 +73,8 @@
         "type": "object",
         "required": ["type"],
         "properties": {
-          "type": { "type": "string", "minLength": 1 }
+          "type": { "type": "string", "minLength": 1 },
+          "variable": { "$ref": "#/definitions/hitName" }
         }
       }
     },
@@ -76,7 +84,7 @@
         "type": "object",
         "required": ["name"],
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
+          "name": { "$ref": "#/definitions/hitName" },
           "block": {
             "description": "Mesh block(s) this material applies to. Omit for the whole domain.",
             "oneOf": [
@@ -112,13 +120,13 @@
         "required": ["name", "type", "variable", "boundary"],
         "additionalProperties": false,
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
+          "name": { "$ref": "#/definitions/hitName" },
           "type": {
             "type": "string",
             "enum": ["dirichlet", "neumann"],
             "description": "Tool-agnostic kind; the writer maps it to DirichletBC / NeumannBC."
           },
-          "variable": { "type": "string", "minLength": 1 },
+          "variable": { "$ref": "#/definitions/hitName" },
           "boundary": {
             "oneOf": [
               { "type": "string" },
@@ -145,7 +153,7 @@
         "type": "object",
         "required": ["name", "type"],
         "properties": {
-          "name": { "type": "string", "minLength": 1 },
+          "name": { "$ref": "#/definitions/hitName" },
           "type": { "type": "string", "minLength": 1 }
         }
       }

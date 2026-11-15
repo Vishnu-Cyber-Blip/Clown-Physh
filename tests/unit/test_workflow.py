@@ -56,6 +56,25 @@ class TestStage:
         assert (staged / "mesh" / "plate.med").is_file()
 
 
+class TestStageNeverWritesOutsideTheRoot:
+    def test_the_target_is_checked_before_anything_is_created(self, tmp_path, monkeypatch):
+        """A study named `..` used to have its study.json copied into the parent of the
+        studies root, and only then be refused. The schema now rejects the name; this
+        asserts stage() is safe even if the schema check is bypassed."""
+        from moosebridge.core import platform, study as study_mod
+
+        root = tmp_path / "deep" / "root"
+        root.mkdir(parents=True)
+        source = tmp_path / "src"
+        source.mkdir()
+        (source / "study.json").write_text(json.dumps(dict(MINIMAL, name="..")), encoding="utf-8")
+        monkeypatch.setattr(study_mod, "validate_against_schema", lambda raw: None)
+
+        with pytest.raises(platform.PlatformError, match="outside the studies root"):
+            workflow.stage(source, root)
+        assert not (root.parent / "study.json").exists()
+
+
 class TestNewRunDir:
     def test_two_runs_get_separate_directories(self, tmp_path):
         first = workflow.new_run_dir(tmp_path)
@@ -111,6 +130,103 @@ class TestSubmitGuards:
     def test_a_missing_studies_root_is_reported_before_anything_else(self, tmp_path):
         with pytest.raises(workflow.WorkflowError, match="studies root does not exist"):
             workflow.submit(tmp_path / "study", studies_root=tmp_path / "nope")
+
+
+class TestSolverGuardComesFirst:
+    """The pinned-image guard must run before anything starts a container.
+
+    The round-trip verify is itself a `docker run`. With the guard after it, a daemon
+    without the pinned image began the 8 GB pull during verification — the exact failure
+    the guard was written to prevent (found 2026-11-15, audit R1).
+    """
+
+    def test_verify_is_never_reached_when_the_image_is_missing(self, tmp_path, monkeypatch):
+        from moosebridge.core import platform
+        from moosebridge.core.inputgen import verify
+
+        root = tmp_path / "studies"
+        _write_minimal(root / "plate")
+        reached = []
+        monkeypatch.setattr(platform, "docker_available", lambda: True)
+        monkeypatch.setattr(platform, "pinned_image_available", lambda image=None: False)
+        monkeypatch.setattr(
+            workflow, "roundtrip_verify", lambda *a, **k: reached.append("verify")
+        )
+        monkeypatch.setattr(workflow, "generate", lambda *a, **k: reached.append("generate"))
+
+        with pytest.raises(platform.PlatformError, match="pinned image"):
+            workflow.submit(root / "plate", studies_root=root)
+        assert reached == []
+
+    def test_roundtrip_itself_refuses_without_the_image(self, tmp_path, monkeypatch):
+        """Guarded at the source too, so `--dry-run` and any future caller are covered."""
+        from moosebridge.core import platform
+        from moosebridge.core.inputgen import verify
+
+        ran = []
+        monkeypatch.setattr(platform, "docker_available", lambda: True)
+        monkeypatch.setattr(platform, "pinned_image_available", lambda image=None: False)
+        monkeypatch.setattr(verify.subprocess, "run", lambda *a, **k: ran.append(a))
+
+        input_file = tmp_path / "case.i"
+        input_file.write_text("[Mesh]\n[]\n", encoding="utf-8")
+        with pytest.raises(platform.PlatformError, match="pinned image"):
+            verify.roundtrip(input_file, studies_root=tmp_path)
+        assert ran == []
+
+
+class TestStudyJsonPath:
+    """The CLI's help offers "a path to study.json"; it has to work (audit R4)."""
+
+    def test_study_dir_of_accepts_the_folder_or_the_file(self, tmp_path):
+        study_dir = _write_minimal(tmp_path / "plate")
+        assert workflow.study_dir_of(study_dir) == study_dir
+        assert workflow.study_dir_of(study_dir / "study.json") == study_dir
+
+    def test_stage_accepts_the_file(self, tmp_path):
+        root = tmp_path / "studies"
+        root.mkdir()
+        outside = _write_minimal(tmp_path / "repo" / "plate")
+        assert workflow.stage(outside / "study.json", root) == (root / "plate").resolve()
+
+    def test_gen_through_the_cli_accepts_the_file(self, examples_dir, tmp_path, capsys):
+        import shutil
+
+        from moosebridge import cli
+
+        study_dir = tmp_path / "01_plate_conduction"
+        shutil.copytree(examples_dir / "01_plate_conduction", study_dir)
+        assert cli.main(["gen", str(study_dir / "study.json")]) == 0
+        assert (study_dir / "input" / "case.i").is_file()
+
+
+class TestCliReportsErrorsAsMessages:
+    """Mistakes in the input must come back as `error: ...` and an exit code (audit R5)."""
+
+    def test_an_unknown_physics_type(self, tmp_path, capsys):
+        from moosebridge import cli
+
+        raw = dict(MINIMAL, physics=[{"type": "navier_stokes"}])
+        study_dir = tmp_path / "plate"
+        study_dir.mkdir()
+        (study_dir / "study.json").write_text(json.dumps(raw), encoding="utf-8")
+
+        assert cli.main(["gen", str(study_dir)]) == 2
+        assert "no physics plugin named 'navier_stokes'" in capsys.readouterr().err
+
+    def test_report_on_a_missing_run_directory(self, tmp_path, capsys):
+        from moosebridge import cli
+
+        assert cli.main(["report", str(tmp_path / "absent")]) == 2
+        assert "no run directory" in capsys.readouterr().err
+
+    def test_zero_ranks_is_refused_while_parsing(self, tmp_path):
+        """Before staging, so no empty runs/<ts>/ is left behind."""
+        from moosebridge import cli
+
+        with pytest.raises(SystemExit) as excinfo:
+            cli.main(["run", str(tmp_path), "--ncpus", "0"])
+        assert excinfo.value.code == 2
 
 
 class TestCliReExports:

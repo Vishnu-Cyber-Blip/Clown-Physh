@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -44,6 +45,20 @@ class _Job:
     process: subprocess.Popen
     run_dir: Path
     argv: List[str]
+    #: `docker run --name`. Cancelling goes through this, not through the client process.
+    container_name: str = ""
+    cancelled: bool = False
+
+
+def container_name_for(run_dir: Path) -> str:
+    """A unique, docker-legal container name for one run: ``moosebridge-<study>-<ts>``.
+
+    Docker allows ``[a-zA-Z0-9][a-zA-Z0-9_.-]*``; study names and run timestamps are
+    already within that, and anything else is replaced rather than trusted.
+    """
+    run_dir = Path(run_dir)
+    raw = f"moosebridge-{run_dir.parent.parent.name}-{run_dir.name}"
+    return "".join(c if (c.isalnum() and c.isascii()) or c in "_.-" else "_" for c in raw)
 
 
 def moose_command(
@@ -73,17 +88,23 @@ def container_argv(
     studies_root: Path,
     image: str = _platform.MOOSE_IMAGE,
     user: Optional[str] = None,
+    name: Optional[str] = None,
 ) -> List[str]:
     """``docker run`` argv for an arbitrary command in the pinned image.
 
     The container contract lives here and nowhere else, so anything that needs to run
     inside the image — a solve, a mesh inspection, a parser check — inherits it rather
     than rebuilding it and getting one of the silent traps wrong.
+
+    *name* gives the container a name so it can be stopped with ``docker kill``. Signalling
+    the ``docker`` client does not stop it: the image runs ``bash`` as PID 1, which ignores
+    SIGTERM, so the client hangs and the solve carries on (measured, audit R2).
     """
     return [
         "docker",
         "run",
         "--rm",
+        *(["--name", name] if name else []),
         # Keeps output owned by the host user rather than root (contract section 3).
         "--user",
         user or _platform.container_user(),
@@ -105,6 +126,7 @@ def build_argv(
     executable: str = "moose-opt",
     ncpus: int = 1,
     user: Optional[str] = None,
+    name: Optional[str] = None,
 ) -> List[str]:
     """Assemble the full ``docker run`` argv for a solve.
 
@@ -118,6 +140,7 @@ def build_argv(
         studies_root=studies_root,
         image=image,
         user=user,
+        name=name,
     )
 
 
@@ -135,22 +158,25 @@ def mesh_info(mesh_file: Path, studies_root: Path, timeout: float = 300.0) -> st
     mesh_file = Path(mesh_file)
     work_dir = mesh_file.parent
     _platform.assert_runnable_study_path(work_dir, Path(studies_root))
+    # This is a `docker run`; without the pinned image it would start a pull (audit R1).
+    _platform.assert_solver_available()
 
     probe = work_dir / "_mesh_info.i"
-    probe.write_text(
-        # Minimal but complete: MOOSE needs a variable and a kernel before it will accept
-        # an input at all, even with --mesh-only.
-        "[Mesh]\n"
-        "  type = FileMesh\n"
-        f"  file = {mesh_file.name}\n"
-        "[]\n"
-        "[Variables]\n  [u]\n  []\n[]\n"
-        "[Kernels]\n  [d]\n    type = Diffusion\n    variable = u\n  []\n[]\n"
-        "[Executioner]\n  type = Steady\n[]\n"
-        "[Outputs]\n[]\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    # open(), not Path.write_text(newline=...): that argument needs Python 3.10 and
+    # pyproject declares >=3.9 (audit E7).
+    with open(probe, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(
+            # Minimal but complete: MOOSE needs a variable and a kernel before it will
+            # accept an input at all, even with --mesh-only.
+            "[Mesh]\n"
+            "  type = FileMesh\n"
+            f"  file = {mesh_file.name}\n"
+            "[]\n"
+            "[Variables]\n  [u]\n  []\n[]\n"
+            "[Kernels]\n  [d]\n    type = Diffusion\n    variable = u\n  []\n[]\n"
+            "[Executioner]\n  type = Steady\n[]\n"
+            "[Outputs]\n[]\n"
+        )
     argv = container_argv(
         command=f"source /environment && moose-opt -i {probe.name} --mesh-only _mesh_info_out.e",
         work_dir=work_dir,
@@ -198,6 +224,9 @@ class DockerRunner(Runner):
         ncpus: int = 1,
         mesh_file: Optional[Path] = None,
     ) -> str:
+        # Built before anything is created, so a bad `ncpus` leaves nothing half-made.
+        command = moose_command(executable=self.executable, ncpus=ncpus)
+
         input_file = Path(input_file)
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -223,12 +252,21 @@ class DockerRunner(Runner):
             if mesh_file.resolve() != target.resolve():
                 shutil.copyfile(mesh_file, target)
 
-        argv = build_argv(
-            run_dir=run_dir,
+        return self._launch(run_dir, command)
+
+    def _launch(self, run_dir: Path, command: str) -> str:
+        """Start *command* in a named container, logging to ``moose.log``.
+
+        Split out of :meth:`submit` so cancellation can be tested against a harmless
+        long-running command through exactly the code a solve uses.
+        """
+        name = container_name_for(run_dir)
+        argv = container_argv(
+            command=command,
+            work_dir=run_dir,
             studies_root=self.studies_root,
             image=self.image,
-            executable=self.executable,
-            ncpus=ncpus,
+            name=name,
         )
 
         log_path = run_dir / LOG_NAME
@@ -242,7 +280,6 @@ class DockerRunner(Runner):
                 cwd=str(run_dir),
             )
         except OSError as exc:
-            log.close()
             raise DockerRunnerError(
                 f"could not start docker: {exc}. Is the client installed and the daemon "
                 "running? (moosebridge.core.platform.docker_available)"
@@ -252,7 +289,9 @@ class DockerRunner(Runner):
             log.close()
 
         job_id = run_dir.name
-        self._jobs[job_id] = _Job(process=process, run_dir=run_dir, argv=argv)
+        self._jobs[job_id] = _Job(
+            process=process, run_dir=run_dir, argv=argv, container_name=name
+        )
         return job_id
 
     def status(self, job_id: str) -> JobStatus:
@@ -260,6 +299,10 @@ class DockerRunner(Runner):
         code = job.process.poll()
         if code is None:
             return JobStatus(JobState.RUNNING)
+        if job.cancelled:
+            # A killed container makes the client exit 137, which would otherwise read as
+            # a solver failure. The user asked for this, so say so.
+            return JobStatus(JobState.CANCELLED, returncode=code, message="cancelled")
         if code == 0:
             return JobStatus(JobState.FINISHED, returncode=0)
         if code < 0:
@@ -275,13 +318,41 @@ class DockerRunner(Runner):
         )
 
     def cancel(self, job_id: str) -> None:
+        """Stop the solve by killing its *container*, then reap the client.
+
+        Terminating the ``docker`` client is not enough and was measured not to work: the
+        client hung for 30 s and the container kept solving afterwards. ``docker kill`` by
+        name stops MOOSE itself; the client then exits on its own.
+        """
         job = self._job(job_id)
-        if job.process.poll() is None:
-            job.process.terminate()
-            try:
-                job.process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                job.process.kill()
+        if job.process.poll() is not None:
+            return
+        job.cancelled = True
+        # Retried briefly: a cancel that arrives right after submit can beat the container
+        # into existence, and a kill that finds nothing must not be taken for success.
+        for _attempt in range(10):
+            if self._kill_container(job.container_name) or job.process.poll() is not None:
+                break
+            time.sleep(0.5)
+        try:
+            job.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            job.process.kill()
+            job.process.wait()
+            self._kill_container(job.container_name)
+
+    @staticmethod
+    def _kill_container(name: str) -> bool:
+        """``docker kill <name>``; True when a container was actually killed."""
+        if not name:
+            return False
+        try:
+            completed = subprocess.run(
+                ["docker", "kill", name], capture_output=True, timeout=20, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return completed.returncode == 0
 
     def logs(self, job_id: str) -> Path:
         return self._job(job_id).run_dir / LOG_NAME

@@ -23,7 +23,9 @@ from .core.inputgen import hit_writer, verify
 from .core.mesh import convert as mesh_convert
 from .core.mesh import elements, export as mesh_export
 from .core.results import report as report_mod
+from .core.results.exodus import ResultsError
 from .core.runner.base import JobState
+from .core.runner.docker import DockerRunnerError
 from .core.study import Study, StudyError
 from .core.workflow import WorkflowError
 
@@ -47,7 +49,7 @@ CliError = WorkflowError
 
 
 def cmd_gen(args: argparse.Namespace) -> int:
-    study_dir = Path(args.study).resolve()
+    study_dir = workflow.study_dir_of(Path(args.study)).resolve()
     input_file = generate(study_dir)
     print(f"wrote {input_file}")
     if args.show:
@@ -70,7 +72,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         ncpus=args.ncpus,
         verify_input=not args.no_verify,
     )
-    if submitted.study_dir != Path(args.study).resolve():
+    if submitted.study_dir != workflow.study_dir_of(Path(args.study)).resolve():
         print(f"staged study into {submitted.study_dir}")
     print(f"generated {submitted.input_file.relative_to(submitted.study_dir)}")
     if not args.no_verify:
@@ -100,7 +102,7 @@ def _dry_run(args: argparse.Namespace, studies_root: Path) -> int:
 
     staged_dir = workflow.stage(Path(args.study), studies_root)
     platform.assert_runnable_study_path(staged_dir, studies_root)
-    if staged_dir != Path(args.study).resolve():
+    if staged_dir != workflow.study_dir_of(Path(args.study)).resolve():
         print(f"staged study into {staged_dir}")
 
     input_file = workflow.generate(staged_dir)
@@ -123,7 +125,7 @@ def cmd_mesh(args: argparse.Namespace) -> int:
     """
     from .core.mesh.convert import group_names
 
-    study_dir = Path(args.study).resolve()
+    study_dir = workflow.study_dir_of(Path(args.study)).resolve()
     exodus = prepare_mesh(study_dir)
     if exodus is None:
         study = Study.load(study_dir)
@@ -156,15 +158,21 @@ def _follow(submitted: workflow.SubmittedRun, quiet: bool):
     """
     log_path = submitted.log_path()
     position = 0
-    while True:
-        status = submitted.status()
-        if not quiet and log_path.is_file():
-            position = _echo_new(log_path, position)
-        if status.state is not JobState.RUNNING:
+    try:
+        while True:
+            status = submitted.status()
             if not quiet and log_path.is_file():
-                _echo_new(log_path, position)
-            return status
-        time.sleep(0.4)
+                position = _echo_new(log_path, position)
+            if status.state is not JobState.RUNNING:
+                if not quiet and log_path.is_file():
+                    _echo_new(log_path, position)
+                return status
+            time.sleep(0.4)
+    except KeyboardInterrupt:
+        # Ctrl-C must stop MOOSE, not just this loop — otherwise the container solves on
+        # with nobody watching it.
+        submitted.cancel()
+        raise
 
 
 def _echo_new(log_path: Path, position: int) -> int:
@@ -182,6 +190,21 @@ def _echo_new(log_path: Path, position: int) -> int:
 # -- entry point --------------------------------------------------------------------
 
 
+def _positive_int(text: str) -> int:
+    """argparse type for a count that must be at least 1.
+
+    Rejected while parsing, so a bad value cannot get as far as staging a study and
+    creating a ``runs/<ts>/`` folder that nothing will ever solve in.
+    """
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="moosebridge",
@@ -197,7 +220,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = subs.add_parser("run", help="generate, verify and solve a study")
     run.add_argument("study", help="study folder, or a path to study.json")
-    run.add_argument("--ncpus", type=int, default=1, help="MPI ranks (default 1; >1 is untested)")
+    run.add_argument(
+        "--ncpus", type=_positive_int, default=1, help="MPI ranks (default 1; >1 is untested)"
+    )
     run.add_argument("--studies-root", help=f"override ${platform.STUDIES_ROOT_ENV}")
     run.add_argument("--dry-run", action="store_true", help="generate and verify, do not solve")
     run.add_argument("--no-verify", action="store_true", help="skip the pyhit round-trip")
@@ -221,7 +246,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         return int(args.func(args))
-    except (CliError, StudyError, platform.PlatformError) as exc:
+    except (
+        CliError,
+        StudyError,
+        platform.PlatformError,
+        DockerRunnerError,
+        ResultsError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except (mesh_convert.ConversionError, mesh_export.MeshExportError) as exc:

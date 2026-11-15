@@ -71,11 +71,15 @@ class TestValidateGroupNames:
         problems = export.validate_group_names(["1st_face"])
         assert any("usable MOOSE name" in p for p in problems)
 
-    @pytest.mark.parametrize("reserved", sorted(export.RESERVED_NAMES))
-    def test_generated_mesh_names_are_reserved(self, reserved):
-        """A real group called 'left' would be ambiguous against GeneratedMesh's own."""
-        problems = export.validate_group_names([reserved])
-        assert any("GeneratedMesh" in p for p in problems)
+    @pytest.mark.parametrize("name", ["left", "right", "top", "bottom", "front", "back"])
+    def test_generated_mesh_names_are_ordinary_names(self, name):
+        """`top` and `left` are what people call boundaries, and they are allowed.
+
+        They used to be refused for matching MOOSE's GeneratedMesh boundary names. A study
+        has a generated mesh or a file mesh, never both, so nothing is ambiguous — and the
+        refusal ran on the dock path only, so the GUI rejected a mesh the CLI accepted.
+        """
+        assert export.validate_group_names([name]) == []
 
     def test_duplicates_are_caught(self):
         problems = export.validate_group_names(["clamped", "clamped"])
@@ -85,11 +89,16 @@ class TestValidateGroupNames:
         problems = export.validate_group_names(["Clamped", "clamped"])
         assert any("differ only in case" in p for p in problems)
 
-    def test_reserved_set_matches_generated_mesh_boundaries(self):
-        from moosebridge.core.study import GENERATED_MESH_BOUNDARIES
+    def test_the_rule_is_the_one_the_schema_uses(self):
+        """One naming rule: SMESH groups, and BC/material/postprocessor/variable names."""
+        import json
 
-        every = {n for names in GENERATED_MESH_BOUNDARIES.values() for n in names}
-        assert export.RESERVED_NAMES == every
+        from moosebridge.core import study as study_mod
+
+        schema = json.loads(study_mod.SCHEMA_PATH.read_text(encoding="utf-8"))
+        assert schema["definitions"]["hitName"]["pattern"] == study_mod.NAME_PATTERN
+        assert export._LEGAL_NAME.pattern == study_mod.NAME_PATTERN
+        assert schema["properties"]["name"]["pattern"] == study_mod.STUDY_NAME_PATTERN
 
 
 class TestExportMed:
@@ -112,7 +121,7 @@ class TestExportMed:
         assert target.is_file()
 
     def test_bad_group_names_stop_the_export(self, tmp_path):
-        mesh = FakeSmeshMesh(["hot face", "left"])
+        mesh = FakeSmeshMesh(["hot face", "1st"])
         with pytest.raises(export.MeshExportError, match="section 2.4"):
             export.export_med(mesh, tmp_path / "m.med")
         assert mesh.calls == [], "must not export a mesh whose names cannot carry through"

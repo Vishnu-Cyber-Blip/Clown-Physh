@@ -154,9 +154,9 @@ class TestProblems:
 
     def test_bad_group_names_are_reported_alongside_physics_problems(self, smesh_study):
         """Both validation sources run; a user fixes everything in one pass."""
-        problems = study_builder.problems(smesh_study, group_names=["left", "ok_name"])
-        assert any("GeneratedMesh" in problem for problem in problems), (
-            "a group named 'left' collides with GeneratedMesh's reserved names"
+        problems = study_builder.problems(smesh_study, group_names=["hot face", "ok_name"])
+        assert any("usable MOOSE name" in problem for problem in problems), (
+            "a group name with a space cannot be written into the input unquoted"
         )
 
 
@@ -179,6 +179,29 @@ class TestStudiesRootTarget:
     def test_an_empty_name_is_refused(self, tmp_path):
         with pytest.raises(StudyBuildError, match="needs a name"):
             study_builder.studies_root_target("  ", tmp_path)
+
+    @pytest.mark.parametrize("name", [".", ".hidden", "a(1)", "plate!"])
+    def test_a_name_the_schema_would_refuse_is_refused_here_first(self, tmp_path, name):
+        """`.` resolved to the studies root itself; `a(1)` failed only at Run, after the
+        mesh had already been exported into a folder of that name."""
+        with pytest.raises(StudyBuildError, match="not usable as a folder name"):
+            study_builder.studies_root_target(name, tmp_path)
+
+
+class TestTheBuilderAppliesTheSchema:
+    """The dock must not be able to save a study.json that `Study.load` refuses."""
+
+    def test_a_bc_name_with_a_space_is_refused_before_anything_is_written(self):
+        form = plate_form()
+        form.bcs[0].name = "hot face"
+        with pytest.raises(StudyBuildError, match="bcs/0/name"):
+            study_builder.build_study(form)
+
+    def test_a_variable_name_with_a_space_is_refused(self):
+        form = plate_form()
+        form.variable = "my T"
+        with pytest.raises(StudyBuildError):
+            study_builder.build_study(form)
 
 
 class TestMeshPaths:

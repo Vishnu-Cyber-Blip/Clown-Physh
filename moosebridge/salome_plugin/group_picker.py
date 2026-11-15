@@ -214,6 +214,7 @@ def selected_mesh() -> Optional[Any]:
     default and falls back to a combo box over :func:`meshes_in_study`.
     """
     import salome
+    import SMESH
     from salome.smesh import smeshBuilder
 
     salome.salome_init()
@@ -225,11 +226,31 @@ def selected_mesh() -> Optional[Any]:
         return None
 
     for entry in entries:
-        obj = salome.IDToObject(entry)
-        if obj is None:
+        mesh_object = as_smesh_mesh(salome.IDToObject(entry), SMESH)
+        if mesh_object is None:
             continue
         try:
-            return smesh.Mesh(obj)
+            return smesh.Mesh(mesh_object)
         except Exception:
             continue
     return None
+
+
+def as_smesh_mesh(obj: Any, smesh_module: Any) -> Optional[Any]:
+    """*obj* narrowed to an ``SMESH_Mesh``, or None when it is anything else.
+
+    The gate in front of ``smesh.Mesh(obj)``, which is not a pure wrapper: handed a
+    *geometry* object it **creates a new, empty mesh on that shape** in the user's study.
+    Measured on 9.16 — with a box selected, the study's mesh list went from ``[]`` to
+    ``['audit_box']``, and the dock then described the empty mesh as a success.
+
+    ``hasattr(obj, "GetMeshInfo")`` is not a sufficient test here: an SMESH *group* has
+    that method too. Narrowing to the mesh interface is the only check that admits meshes
+    and nothing else. *smesh_module* is passed in so this stays testable without SALOME.
+    """
+    if obj is None:
+        return None
+    try:
+        return obj._narrow(smesh_module.SMESH_Mesh)
+    except Exception:
+        return None

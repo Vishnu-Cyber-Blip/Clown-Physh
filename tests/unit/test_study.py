@@ -60,6 +60,32 @@ class TestSchema:
         with pytest.raises(StudyError):
             study_mod.validate_against_schema(raw)
 
+    @pytest.mark.parametrize("name", [".", "..", ".hidden", "a/b"])
+    def test_names_that_escape_or_alias_the_studies_root_are_rejected(self, examples_dir, name):
+        """`..` used to pass, and staging then wrote study.json outside the root."""
+        raw = self._raw(examples_dir)
+        raw["name"] = name
+        with pytest.raises(StudyError):
+            study_mod.validate_against_schema(raw)
+
+    @pytest.mark.parametrize(
+        "path",
+        [("bcs", 0, "name"), ("bcs", 0, "variable"), ("materials", 0, "name"),
+         ("postprocessors", 0, "name"), ("physics", 0, "variable")],
+    )
+    def test_names_written_into_the_input_must_be_legal_hit_names(self, examples_dir, path):
+        """A BC called `hot face` used to generate `[hot face]`, which cannot parse."""
+        raw = self._raw(examples_dir)
+        section, index, key = path
+        raw[section][index][key] = "hot face"
+        with pytest.raises(StudyError, match=f"{section}/{index}/{key}"):
+            study_mod.validate_against_schema(raw)
+
+    def test_every_example_still_validates(self, examples_dir):
+        for folder in sorted(examples_dir.iterdir()):
+            if (folder / "study.json").is_file():
+                study_mod.validate_against_schema(self._raw(examples_dir, folder.name))
+
     def test_bad_bc_kind_is_rejected(self, examples_dir):
         raw = self._raw(examples_dir)
         raw["bcs"][0]["type"] = "robin"

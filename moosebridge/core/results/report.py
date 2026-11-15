@@ -27,6 +27,16 @@ _TIME_STEP = re.compile(r"^Time Step\s+(\d+)", re.MULTILINE)
 #: " 2 Nonlinear |R| = 1.234e-09"
 _NONLINEAR = re.compile(r"^\s*(\d+)\s+Nonlinear \|R\| = \s*(\S+)", re.MULTILINE)
 _ERROR = re.compile(r"\*\*\* ERROR \*\*\*")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove the colour codes MOOSE writes into its log.
+
+    Needed by anything that is not a terminal: the parser below, and the dock's log pane,
+    which would otherwise show ``\\x1b[32m`` around every residual.
+    """
+    return _ANSI.sub("", text)
 
 
 @dataclass
@@ -63,7 +73,7 @@ def parse_log(path: Path) -> LogSummary:
         return LogSummary()
 
     raw = path.read_text(encoding="utf-8", errors="replace")
-    text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+    text = strip_ansi(raw)
 
     summary = LogSummary()
     if _NOT_CONVERGED.search(text):

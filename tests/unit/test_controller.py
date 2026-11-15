@@ -133,13 +133,23 @@ class TestInspectMesh:
     def test_a_bad_group_name_is_caught_before_anything_is_exported(self, fixtures_dir):
         """Decision D9's whole purpose: report while the user still has the mesh open."""
         mesh = FakeMesh(
-            groups=[FakeGroup("plate", "FACE"), FakeGroup("left", "EDGE")],
+            groups=[FakeGroup("plate", "FACE"), FakeGroup("hot edge", "EDGE")],
             med_source=fixtures_dir / "plate_quad4.med",
         )
         result = DockController(plate_form()).inspect_mesh(mesh)
 
         assert not result.ok
-        assert any("GeneratedMesh" in problem for problem in result.problems)
+        assert any("usable MOOSE name" in problem for problem in result.problems)
+
+    def test_everyday_boundary_names_are_accepted(self, fixtures_dir):
+        """`left`/`top` used to be refused in the dock and accepted by the CLI."""
+        mesh = FakeMesh(
+            groups=[FakeGroup("plate", "FACE"), FakeGroup("left", "EDGE"),
+                    FakeGroup("top", "EDGE")],
+            med_source=fixtures_dir / "plate_quad4.med",
+        )
+        result = DockController(plate_form()).inspect_mesh(mesh)
+        assert result.ok, result.text
 
     def test_a_non_mesh_object_is_reported_not_raised(self):
         result = DockController(plate_form()).inspect_mesh(object())
@@ -377,6 +387,182 @@ class TestIntermediateStates:
         controller = DockController(FormState(), studies_root=tmp_path)
         result = controller.validate()
         assert not result.ok
+
+
+class FakeSubmitted:
+    """A stand-in for workflow.SubmittedRun, so run/poll/summarise need no container."""
+
+    def __init__(self, run_dir: Path, state: str = "running"):
+        from moosebridge.core.runner.base import JobState, JobStatus
+
+        self._status = JobStatus(JobState(state))
+        self.run_dir = run_dir
+        self.job_id = run_dir.name
+        self.cancelled = False
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    def status(self):
+        return self._status
+
+    def log_path(self) -> Path:
+        return self.run_dir / "moose.log"
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def _ready_controller(fixtures_dir, tmp_path, form=None) -> DockController:
+    controller = DockController(form or plate_form(), studies_root=tmp_path)
+    controller.inspect_mesh(plate_mesh(fixtures_dir))
+    controller.export_mesh("plate")
+    return controller
+
+
+class TestOneSolveAtATime:
+    """A second Run must not replace the job the dock is following.
+
+    Found 2026-11-15 by pressing Run twice against a fake job: `controller.submitted` was
+    overwritten, Cancel then reached only the second job, and the first could no longer be
+    stopped or followed (audit G2).
+    """
+
+    def test_run_is_refused_while_a_solve_is_running(self, fixtures_dir, tmp_path, monkeypatch):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        submissions = []
+
+        def fake_submit(study_dir, **kwargs):
+            submissions.append(study_dir)
+            return FakeSubmitted(tmp_path / f"run{len(submissions)}")
+
+        monkeypatch.setattr(controller_module.workflow, "submit", fake_submit)
+
+        first = controller.run()
+        assert first.ok, first.text
+        job = controller.submitted
+
+        second = controller.run()
+        assert not second.ok
+        assert "already running" in second.message
+        assert controller.submitted is job, "the running job must stay reachable"
+        assert len(submissions) == 1
+
+    def test_run_is_allowed_again_once_the_solve_has_ended(
+        self, fixtures_dir, tmp_path, monkeypatch
+    ):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        states = iter(["finished", "running"])
+        monkeypatch.setattr(
+            controller_module.workflow,
+            "submit",
+            lambda study_dir, **kwargs: FakeSubmitted(tmp_path / "r", next(states)),
+        )
+        assert controller.run().ok
+        assert not controller.is_running()
+        assert controller.run().ok
+
+
+class TestTheLogPane:
+    def test_colour_codes_are_stripped_before_they_reach_the_widget(
+        self, fixtures_dir, tmp_path
+    ):
+        """MOOSE colours its residuals; a text widget shows the escape codes verbatim."""
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        controller.submitted = FakeSubmitted(tmp_path / "r")
+        controller.submitted.log_path().write_bytes(
+            b" 0 Nonlinear |R| = \x1b[32m6.363961e+03\x1b[39m\n"
+        )
+
+        tick = controller.poll()
+        assert tick["new_text"] == " 0 Nonlinear |R| = 6.363961e+03\n"
+        assert "\x1b" not in tick["new_text"]
+
+    def test_only_new_text_is_returned_each_tick(self, fixtures_dir, tmp_path):
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        controller.submitted = FakeSubmitted(tmp_path / "r")
+        log = controller.submitted.log_path()
+        log.write_text("one\n", encoding="utf-8")
+        assert controller.poll()["new_text"] == "one\n"
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write("two\n")
+        assert controller.poll()["new_text"] == "two\n"
+
+
+class TestTheWarningOutlivesTheRun:
+    """The one-BC warning must still be on screen when the result is.
+
+    2026-11-15: three GUI studies in a row had a single boundary condition (500 K on one
+    edge, with 300 K typed into the initial-condition field as if it were the other side).
+    Each solved to a uniform 500 K. The warning *was* shown when Run was pressed — and was
+    then replaced by the run report when the solve finished, so it was gone by the time
+    anyone looked at the all-blue plate.
+    """
+
+    def test_the_final_report_repeats_the_warning(self, fixtures_dir, tmp_path, monkeypatch):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        form = plate_form()
+        form.bcs = [BCForm(name="hot", boundary="clamped", value=500.0)]
+        controller = _ready_controller(fixtures_dir, tmp_path, form)
+        monkeypatch.setattr(
+            controller_module.workflow,
+            "submit",
+            lambda study_dir, **kwargs: FakeSubmitted(tmp_path / "r", "finished"),
+        )
+
+        started = controller.run()
+        assert started.ok
+        assert any("only one boundary condition" in w for w in started.warnings)
+
+        report = controller.summarise()
+        assert any("only one boundary condition" in w for w in report.warnings)
+        assert "  ! " in report.text
+
+    def test_a_two_bc_study_reports_no_warning(self, fixtures_dir, tmp_path, monkeypatch):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        monkeypatch.setattr(
+            controller_module.workflow,
+            "submit",
+            lambda study_dir, **kwargs: FakeSubmitted(tmp_path / "r", "finished"),
+        )
+        controller.run()
+        assert controller.summarise().warnings == []
+
+
+class TestSelectionIsNarrowedToAMesh:
+    """`smesh.Mesh(obj)` creates a mesh when handed geometry, so it must be gated.
+
+    Measured under SALOME 9.16 on 2026-11-15: with a box selected, "Use selected" took the
+    study's mesh list from [] to ['audit_box'] (audit G1).
+    """
+
+    class _Smesh:
+        SMESH_Mesh = "SMESH_Mesh"
+
+    class _Object:
+        def __init__(self, narrows_to):
+            self._narrows_to = narrows_to
+
+        def _narrow(self, interface):
+            assert interface == "SMESH_Mesh"
+            return self._narrows_to
+
+    def test_a_mesh_is_accepted(self):
+        narrowed = object()
+        assert group_picker.as_smesh_mesh(self._Object(narrowed), self._Smesh) is narrowed
+
+    def test_a_geometry_object_is_rejected(self):
+        """A CORBA narrow to the wrong interface gives None — never passed on."""
+        assert group_picker.as_smesh_mesh(self._Object(None), self._Smesh) is None
+
+    def test_nothing_and_non_corba_objects_are_rejected(self):
+        assert group_picker.as_smesh_mesh(None, self._Smesh) is None
+        assert group_picker.as_smesh_mesh(object(), self._Smesh) is None
 
 
 class TestRunGuards:

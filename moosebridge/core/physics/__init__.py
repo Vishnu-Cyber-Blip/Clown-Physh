@@ -10,6 +10,7 @@ import importlib
 import pkgutil
 from typing import Any, Dict, Iterator, List, Mapping, Sequence, Type
 
+from ..study import StudyError
 from .base import PhysicsPlugin
 
 __all__ = ["PhysicsPlugin", "iter_plugin_classes", "get", "plugins_for"]
@@ -47,7 +48,9 @@ def get(name: str) -> Type[PhysicsPlugin]:
         if cls.name == name:
             return cls
     available = ", ".join(cls.name for cls in iter_plugin_classes()) or "<none>"
-    raise KeyError(f"no physics plugin named '{name}'. Available: {available}")
+    # StudyError, not KeyError: this is a mistake in study.json, and every front end
+    # already reports StudyError as a message rather than a traceback.
+    raise StudyError(f"no physics plugin named '{name}'. Available: {available}")
 
 
 def plugins_for(entries: Sequence[Mapping[str, Any]]) -> List[PhysicsPlugin]:
@@ -55,6 +58,6 @@ def plugins_for(entries: Sequence[Mapping[str, Any]]) -> List[PhysicsPlugin]:
     built: List[PhysicsPlugin] = []
     for entry in entries:
         if "type" not in entry:
-            raise KeyError("every study.json physics entry needs a 'type'")
+            raise StudyError("every study.json physics entry needs a 'type'")
         built.append(get(entry["type"])(entry))
     return built
