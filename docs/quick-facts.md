@@ -385,13 +385,53 @@ warning**. The mesh filename is written bare, because `runner/docker.py` copies 
 into `runs/<ts>/` beside the input, so no absolute host path enters the generated file or
 the container command.
 
+## A user plugin MUST be named `salome_plugins.py` — no other name is ever loaded
+
+SALOME's plugin manager does **not** scan the user directory for files ending in
+`_plugins.py`. It builds one exact path and tests for it:
+
+```python
+# salome_pluginsmanager.py:146,265
+MATCH_ENDING_PATTERN = "_plugins.py"
+plugins_file_name = self.name + MATCH_ENDING_PATTERN
+plugins_file = os.path.join(directory, plugins_file_name)
+if os.path.isfile(plugins_file):          # exact match, no globbing
+```
+
+For the general **Tools ▸ Plugins** menu `self.name` is `salome`, so the only file ever
+loaded from `~/.config/salome/Plugins` is **`salome_plugins.py`**. Measured 2026-11-13 after
+`env/install_plugin.sh` wrote `moosebridge_salome_plugins.py`: the install reported success,
+the package imported fine, and the entry simply never appeared in the menu.
+
+**The trap within the trap:** the same module *does* have a loose
+`endswith(MATCH_ENDING_PATTERN)` check at line 231 — but that is `analyseFile`, used only
+for the `<MODULE>_ROOT_DIR/share/salome/plugins` tree, which is walked recursively. Reading
+that line and generalising from it is how the wrong filename gets chosen. The shipped files
+confirm the convention: `salome_plugins.py`, `smesh_plugins.py`, `geom_plugins.py`.
+
+**Consequence:** there is exactly **one** general-plugins slot per directory. If something
+else already owns it, merge into that file or install elsewhere and set
+`SALOME_PLUGINS_PATH`. `env/install_plugin.sh` refuses to overwrite a file it does not
+recognise.
+
+**Verify an install by discoverability, not importability.** "The package imports" is true
+no matter where the loader was written, so it proves nothing about whether SALOME can see
+it. Check the exact filename and directory.
+
 ## The SALOME plugin is registered by a loader, not by copying the package
 
-`env/install_plugin.sh` writes `~/.config/salome/Plugins/moosebridge_salome_plugins.py`,
-which puts the repo on `sys.path` and calls `moosebridge.salome_plugin.register()`. The
-package stays in the repo under version control, so an edit is live at the next SALOME
-start with no reinstall. The repo path containing spaces is harmless here — `sys.path`
-entries are Python strings. The space rule applies only to the container command.
+`env/install_plugin.sh` writes `~/.config/salome/Plugins/salome_plugins.py`, which puts the
+repo on `sys.path` and calls `moosebridge.salome_plugin.register()`. The package stays in
+the repo under version control, so an edit is live at the next SALOME start with no
+reinstall. The repo path containing spaces is harmless here — `sys.path` entries are Python
+strings. The space rule applies only to the container command.
+
+## The Plugins menu re-scans every time it is opened
+
+`PluginsManager.__init__` wires `self.basemenu.aboutToShow.connect(self.importPlugins)`, so
+the plugin files are re-read each time the Tools menu is opened, not only at startup. A
+newly installed or renamed loader can therefore appear in a **running** SALOME without a
+restart — and equally, a loader that has been edited is re-executed on the next menu open.
 
 ## The dock's logic is outside the dock
 

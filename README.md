@@ -86,16 +86,21 @@ all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 | `salome_plugin/group_picker.py` — SMESH meshes, groups and their Exodus roles | ✅ verified in SALOME |
 | `salome_plugin/dock.py` — five tabs: Mesh & Physics / Materials / BCs / Solver / Run | ✅ builds under real Qt |
 | `salome_plugin/paravis_loader.py` — open the result in ParaVis | ✅ `pvsimple` confirmed to resolve |
-| `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ installed and loading |
+| `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ entry confirmed in Tools ▸ Plugins |
+| `env/session_check.sh` — post-reboot readiness, 6 checks | ✅ 6/6 |
 | Example 05 — the dock's recorded output, asserted on | ✅ solves: `T_max = 500`, `T_min = 300` |
 | 302 tests (278 unit + 24 docker integration) | ✅ passing |
 | Exit criterion: example 01 set up and solved **by clicking** | ⏳ needs a human at the GUI |
 
-Three bugs were found by running inside SALOME that no amount of bare-interpreter testing
+Four bugs were found by running inside SALOME that no amount of bare-interpreter testing
 would have caught — `qtsalome` has no `QtWidgets` submodule, `smeshBuilder` has no
-`GetMeshes()`, and `salome_pluginsmanager` imports without a GUI but cannot register. All
-three are fixed, and each is recorded atomically in
-[docs/quick-facts.md](docs/quick-facts.md).
+`GetMeshes()`, `salome_pluginsmanager` imports without a GUI but cannot register, and a user
+plugin **must** be named `salome_plugins.py` or it is silently never loaded. All four are
+fixed, and each is recorded atomically in [docs/quick-facts.md](docs/quick-facts.md).
+
+The last one is the one to learn from: the installer verified that the *package imported*
+and reported success, which is true no matter where the loader is written. Importability is
+not discoverability. It now checks the filename and directory SALOME actually looks in.
 
 ```bash
 env/install_plugin.sh          # once; then Tools > Plugins > "MOOSE Bridge"
