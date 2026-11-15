@@ -261,6 +261,59 @@ class TestValidateAndSave:
         assert study.mesh["file"] == "mesh/plate.med"
 
 
+class TestWarningsDoNotBlock:
+    """A warning must reach the user without disabling Run.
+
+    The distinction is the whole design: `problems` stop a study, `warnings` do not. If a
+    warning set `ok=False` it would refuse legitimate single-boundary studies; if it were
+    silent the user learns nothing until the results are already wrong.
+    """
+
+    def _one_bc_controller(self, fixtures_dir, tmp_path):
+        form = plate_form()
+        form.bcs = [BCForm(name="hot", boundary="clamped", value=500.0)]
+        controller = DockController(form, studies_root=tmp_path)
+        controller.inspect_mesh(plate_mesh(fixtures_dir))
+        controller.export_mesh("plate")
+        controller.save()
+        return controller
+
+    def test_a_single_bc_validates_ok_but_warns(self, fixtures_dir, tmp_path):
+        result = self._one_bc_controller(fixtures_dir, tmp_path).validate()
+
+        assert result.ok is True, "a one-BC study is solvable; Run must stay available"
+        assert result.problems == []
+        assert any("only one boundary condition" in w for w in result.warnings)
+
+    def test_the_warning_is_rendered_distinctly_from_a_problem(self, fixtures_dir, tmp_path):
+        """A user who cannot tell them apart learns to ignore both."""
+        result = self._one_bc_controller(fixtures_dir, tmp_path).validate()
+        assert "  ! " in result.text
+        assert "  - " not in result.text
+
+    def test_two_bcs_produce_no_warning(self, fixtures_dir, tmp_path):
+        controller = DockController(plate_form(), studies_root=tmp_path)
+        controller.inspect_mesh(plate_mesh(fixtures_dir))
+        controller.export_mesh("plate")
+        controller.save()
+
+        result = controller.validate()
+        assert result.ok is True
+        assert result.warnings == []
+
+    def test_a_real_problem_still_blocks_and_keeps_its_warning(self, fixtures_dir, tmp_path):
+        form = plate_form()
+        form.bcs = [BCForm(name="hot", boundary="nowhere", value=500.0)]
+        controller = DockController(form, studies_root=tmp_path)
+        controller.inspect_mesh(plate_mesh(fixtures_dir))
+        controller.export_mesh("plate")
+        controller.save()
+
+        result = controller.validate()
+        assert result.ok is False
+        assert any("nowhere" in p for p in result.problems)
+
+
 class TestIntermediateStates:
     """Pressing a button out of order must report, never raise into the Qt event loop."""
 

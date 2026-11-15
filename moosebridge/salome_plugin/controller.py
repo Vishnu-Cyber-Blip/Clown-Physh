@@ -35,13 +35,21 @@ class Result:
     ok: bool
     message: str = ""
     problems: List[str] = field(default_factory=list)
+    #: Advisories. Never affect ``ok`` — a result can be valid *and* carry warnings.
+    warnings: List[str] = field(default_factory=list)
     data: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
-        """One blob of text: the message, then every problem, one per line."""
+        """The message, then problems, then warnings — each marked for what it is.
+
+        Warnings are prefixed differently from problems on purpose: a user who cannot tell
+        "this will not run" from "this will run but is probably not what you meant" learns
+        to ignore both.
+        """
         lines = [self.message] if self.message else []
         lines.extend(f"  - {problem}" for problem in self.problems)
+        lines.extend(f"  ! {warning}" for warning in self.warnings)
         return "\n".join(lines)
 
 
@@ -195,8 +203,19 @@ class DockController:
             group_names = mesh_export.group_names_of(self.mesh)
 
         problems = study_builder.problems(study, group_names)
+        advisories = study_builder.warnings(study)
+
         if problems:
-            return Result(ok=False, message="this study cannot be solved yet:", problems=problems)
+            return Result(
+                ok=False,
+                message="this study cannot be solved yet:",
+                problems=problems,
+                warnings=advisories,
+            )
+        if advisories:
+            # ok stays True: these are legal studies. Run must remain available.
+            return Result(ok=True, message="study is valid, with one thing to check:",
+                          warnings=advisories)
         return Result(ok=True, message="study is valid")
 
     def save(self) -> Result:
@@ -245,6 +264,9 @@ class DockController:
         return Result(
             ok=True,
             message=f"solving in {self.submitted.run_dir.name}",
+            # Carried through so a user who presses Run without pressing Validate still
+            # sees them — which is exactly the person who most needs to.
+            warnings=checked.warnings,
             data={"run_dir": self.submitted.run_dir, "job_id": self.submitted.job_id},
         )
 

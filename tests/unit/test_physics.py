@@ -98,6 +98,60 @@ class TestHeatTransferValidation:
         assert any("requires mesh group 'inlet'" in p for p in problems)
 
 
+class TestHeatTransferWarnings:
+    """Advisories: the study solves, but probably is not the one that was meant.
+
+    These exist because of a real run on 2026-11-15. A study was set up in the GUI with one
+    boundary condition instead of two, passed validation (one Dirichlet is enough to be well
+    posed), ran in the container, converged in a single iteration, and reported
+    `T_max = T_min = 500`. Correct, and useless, with nothing anywhere saying so.
+    """
+
+    def test_a_single_dirichlet_bc_is_warned_about(self, plate_study):
+        plate_study.bcs = [plate_study.bcs[0]]
+        plugin = HeatTransfer(plate_study.physics[0])
+
+        advisories = plugin.warnings(plate_study)
+        assert len(advisories) == 1
+        assert "only one boundary condition" in advisories[0]
+
+    def test_the_warning_names_the_boundary_and_value(self, plate_study):
+        """Generic advice gets ignored; this must be about *this* study."""
+        plate_study.bcs = [plate_study.bcs[0]]
+        only = plate_study.bcs[0]
+
+        text = HeatTransfer(plate_study.physics[0]).warnings(plate_study)[0]
+        assert str(only["boundary"]) in text
+        assert str(only["value"]) in text
+        assert "T_max will equal T_min" in text
+
+    def test_it_does_NOT_block_the_study(self, plate_study):
+        """The whole point: this is legal physics, so validate() must stay clean."""
+        plate_study.bcs = [plate_study.bcs[0]]
+        plugin = HeatTransfer(plate_study.physics[0])
+
+        assert plugin.warnings(plate_study) != []
+        assert plugin.validate(plate_study) == [], "a one-BC study is solvable, not invalid"
+
+    def test_two_bcs_warn_about_nothing(self, plate_study):
+        assert len(plate_study.bcs) == 2, "the example should have two"
+        assert HeatTransfer(plate_study.physics[0]).warnings(plate_study) == []
+
+    def test_no_bcs_at_all_is_an_error_not_a_warning(self, plate_study):
+        """Zero BCs is singular — that belongs to validate(), not here."""
+        plate_study.bcs = []
+        plugin = HeatTransfer(plate_study.physics[0])
+
+        assert plugin.warnings(plate_study) == []
+        assert any("singular" in p for p in plugin.validate(plate_study))
+
+    def test_the_base_class_default_is_silent(self, beam_study):
+        """Non-abstract with an empty default, so solid_mechanics needed no change."""
+        from moosebridge.core.physics.solid_mechanics import SolidMechanics
+
+        assert SolidMechanics(beam_study.physics[0]).warnings(beam_study) == []
+
+
 class TestFileMeshValidation:
     """Section 2.4's contract, now checked against a real mesh rather than a fixed list.
 

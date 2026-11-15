@@ -380,6 +380,20 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             self._refresh_choices()
             self._report(result)
 
+        def _bc_summary(self) -> str:
+            """One line describing what is actually in the table.
+
+            Read back from the table rather than from the input fields, so it reflects what
+            will be saved. A boundary condition that was typed but never added does not
+            appear here — which is the point: the first GUI run went out with one BC instead
+            of two, and nothing on screen made that visible before the solve.
+            """
+            rows = self._bcs_from_table()
+            if not rows:
+                return "no boundary conditions yet — fill the row below and press Add"
+            described = ", ".join(f"{bc.name} on {bc.boundary} = {bc.value:g} K" for bc in rows)
+            return f"{len(rows)} BC{'s' if len(rows) != 1 else ''}: {described}"
+
         def _on_add_bc(self) -> None:
             boundary = self.bc_boundary.currentText()
             if not boundary:
@@ -391,11 +405,13 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
                 (self.bc_name.text(), boundary, str(self.bc_value.value()))
             ):
                 self.bc_table.setItem(row, column, qt.QTableWidgetItem(text))
+            self.status.setText(self._bc_summary())
 
         def _on_remove_bc(self) -> None:
             row = self.bc_table.currentRow()
             if row >= 0:
                 self.bc_table.removeRow(row)
+            self.status.setText(self._bc_summary())
 
         def _on_validate(self) -> None:
             self._sync_form()

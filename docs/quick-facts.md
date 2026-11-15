@@ -426,6 +426,37 @@ the repo under version control, so an edit is live at the next SALOME start with
 reinstall. The repo path containing spaces is harmless here — `sys.path` entries are Python
 strings. The space rule applies only to the container command.
 
+## A Steady run writes TWO time steps, and ParaView opens at the first
+
+MOOSE's `Steady` executioner writes `t = 0` holding the **initial condition** and `t = 1`
+holding the **solved field**. ParaView/ParaVis opens a file at its *first* time step, so a
+freshly opened result shows the initial condition — for `initial_condition = 300`, a flat
+300 K field with the colour bar pinned at 3.0e+02, which is indistinguishable from a solve
+that did nothing.
+
+Measured 2026-11-15 on a converged run whose CSV reported `T_max = 500`: the view showed
+~300 until the scene was advanced. `salome_plugin/paravis_loader.py` now calls
+`GetAnimationScene().GoToLast()` **and** sets `view.ViewTime` (which of the two actually
+drives the displayed field has varied across ParaView versions), before colouring — so the
+transfer function is built from the solution rather than the IC. Opening a result by hand
+needs the VCR **last frame** button for the same reason.
+
+This is also why `final_values()` reads the **last** CSV row, not the first.
+
+## One Dirichlet boundary gives a uniform field, and that is not an error
+
+Steady conduction with exactly one Dirichlet boundary and no flux condition is **well
+posed** — and its only solution is that value everywhere, so `T_max == T_min`. It converges
+in one nonlinear iteration and looks like a successful run.
+
+It bit the first GUI run (2026-11-15): one BC was entered instead of two, validation passed
+because one Dirichlet satisfies "not singular", and the answer was correct and useless.
+
+Because it is legal physics it cannot be refused, so `PhysicsPlugin.warnings()` exists
+alongside `validate()`: `validate()` answers *can this be solved*, `warnings()` answers *is
+this what you meant*, and only the former blocks. `heat_transfer.warnings()` names the
+boundary and value rather than giving generic advice.
+
 ## The Plugins menu re-scans every time it is opened
 
 `PluginsManager.__init__` wires `self.basemenu.aboutToShow.connect(self.importPlugins)`, so

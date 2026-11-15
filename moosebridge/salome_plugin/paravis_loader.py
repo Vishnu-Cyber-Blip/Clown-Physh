@@ -44,9 +44,20 @@ def _simple():
 
 
 def open_exodus(path: Path, field: Optional[str] = None) -> Any:
-    """Open *path* in ParaVis, show it, and colour by *field* when it is present.
+    """Open *path* in ParaVis at its **final** time step, coloured by *field*.
 
     Returns the reader proxy so a caller can build further pipeline on it.
+
+    **The time step is the whole point of this function.** A MOOSE ``Steady`` run writes
+    *two* steps to Exodus — ``t = 0`` holding the initial condition, and ``t = 1`` holding
+    the solved field — and ParaView opens at the **first** one. So a reader that is merely
+    shown displays the initial condition: for a study with ``initial_condition = 300``, a
+    flat 300 K field and a colour bar pinned at 3.0e+02, which looks exactly like a solve
+    that did nothing.
+
+    Measured 2026-11-15, on a converged run whose CSV reported ``T_max = 500``: the view
+    showed ~300 until the scene was advanced. Anyone opening the result by hand needs the
+    VCR "last frame" button for the same reason.
     """
     path = Path(path)
     if not path.is_file():
@@ -69,6 +80,10 @@ def open_exodus(path: Path, field: Optional[str] = None) -> Any:
     display = simple.Show(reader, view)
     simple.SetActiveSource(reader)
 
+    # Advance BEFORE colouring, so the transfer function is built from the solved field
+    # rather than from the initial condition.
+    _go_to_last_timestep(simple, reader, view)
+
     if field:
         _colour_by(simple, display, view, reader, field)
 
@@ -81,6 +96,41 @@ def open_exodus(path: Path, field: Optional[str] = None) -> Any:
         pass
 
     return reader
+
+
+def _go_to_last_timestep(simple: Any, reader: Any, view: Any) -> Optional[float]:
+    """Move the scene and the view to the final time step; return it, or None.
+
+    Both the animation scene and the view's own ``ViewTime`` are set. They are *supposed*
+    to be coupled, but which one actually drives the displayed field has varied across
+    ParaView versions, and getting this wrong silently shows the wrong data rather than
+    failing — so both are set and neither is trusted alone.
+
+    A file with no time steps (a mesh-only Exodus) is not an error; there is simply
+    nothing to advance to.
+    """
+    try:
+        steps = list(reader.TimestepValues or [])
+    except AttributeError:
+        return None
+    if not steps:
+        return None
+
+    last = steps[-1]
+
+    try:
+        scene = simple.GetAnimationScene()
+        scene.UpdateAnimationUsingDataTimeSteps()
+        scene.GoToLast()
+    except Exception:
+        pass
+
+    try:
+        view.ViewTime = last
+    except Exception:
+        pass
+
+    return last
 
 
 def _colour_by(simple: Any, display: Any, view: Any, reader: Any, field: str) -> None:

@@ -221,6 +221,30 @@ def problems(study: Study, group_names: Optional[Sequence[str]] = None) -> List[
     return found
 
 
+def warnings(study: Study) -> List[str]:
+    """Advisories from every plugin: solvable, but probably not what was intended.
+
+    Companion to :func:`problems`, and kept separate for the reason set out in
+    `PhysicsPlugin.warnings`: these must never block a run. The dock shows them and leaves
+    Run enabled.
+    """
+    found: List[str] = []
+    try:
+        plugins = physics.plugins_for(study.physics)
+    except Exception:
+        # An unknown physics type is already reported by problems(); nothing to add.
+        return found
+
+    for plugin in plugins:
+        try:
+            found.extend(plugin.warnings(study))
+        except StudyError as exc:
+            # Same intermediate-state tolerance as problems(): a study that cannot yet
+            # resolve its mesh is an ordinary state in the dock, not a crash.
+            found.append(str(exc))
+    return found
+
+
 def studies_root_target(name: str, studies_root: Optional[Path] = None) -> Path:
     """Where a GUI-created study's folder goes, checked for runnability up front.
 

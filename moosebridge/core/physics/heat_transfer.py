@@ -112,3 +112,35 @@ class HeatTransfer(PhysicsPlugin):
         problems.extend(check_required_groups(study, self.required_groups()))
         problems.extend(check_material_blocks(study))
         return problems
+
+    def warnings(self, study: Study) -> List[str]:
+        """Advisories about studies that are solvable but probably not what was meant.
+
+        One case so far, and it is worth the machinery on its own.
+
+        **A single Dirichlet boundary with no other condition gives a uniform field.**
+        Steady conduction needs the temperature pinned somewhere, and with exactly one
+        boundary held and no flux anywhere, the only solution is that value everywhere.
+        It is well posed, it converges in one iteration, and `T_max == T_min`. Someone who
+        meant to set up a gradient and forgot the second boundary gets a correct, useless
+        answer with nothing anywhere saying so — which is what happened on the first GUI
+        run (2026-11-15).
+
+        This cannot be an error: a single-boundary study is legitimate.
+        """
+        advisories: List[str] = []
+        var = self.variable
+        own_bcs = [bc for bc in study.bcs if bc.get("variable") == var]
+        dirichlet = [bc for bc in own_bcs if bc.get("type") == "dirichlet"]
+
+        if len(own_bcs) == 1 and len(dirichlet) == 1:
+            only = dirichlet[0]
+            advisories.append(
+                f"'{var}' has only one boundary condition — '{only.get('name')}' holding "
+                f"{only.get('boundary')} at {only.get('value')}. Steady conduction with a "
+                f"single Dirichlet boundary and no flux has one solution: {only.get('value')} "
+                f"everywhere, so T_max will equal T_min. Add a second boundary condition if "
+                f"you meant to produce a gradient."
+            )
+
+        return advisories

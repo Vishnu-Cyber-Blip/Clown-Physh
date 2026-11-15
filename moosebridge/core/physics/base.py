@@ -57,6 +57,27 @@ class PhysicsPlugin(abc.ABC):
     def validate(self, study: Any) -> List[str]:
         """Return human-readable problems; empty list means valid."""
 
+    def warnings(self, study: Any) -> List[str]:
+        """Return advisories: the study *can* be solved, but probably is not what was meant.
+
+        Deliberately separate from :meth:`validate`, and deliberately not abstract.
+
+        ``validate()`` answers "can this be solved at all" and its findings must block.
+        ``warnings()`` answers "is this the problem you intended", and must **not** block —
+        everything it reports is legal physics the project has no business forbidding.
+        Merging the two would force a choice between refusing valid studies and burying real
+        errors among advice.
+
+        The case that motivated it: steady conduction with a single Dirichlet boundary and
+        no flux is well posed, converges immediately, and yields a uniform temperature. It
+        passed validation, ran in a container, and gave an answer that was correct and
+        useless — discoverable only afterwards, and only by someone who already suspected it
+        (2026-11-15).
+
+        Default is no warnings, so a plugin that has nothing to say needs no change.
+        """
+        return []
+
 
 # -- shared validation helpers ------------------------------------------------------
 #
