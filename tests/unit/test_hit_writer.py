@@ -128,6 +128,70 @@ class TestHeaderLines:
         assert "units:      SI" in joined
 
 
+class TestDuplicateNamesAreRefused:
+    """A name-keyed HIT block drops a repeat silently, so generation must refuse one.
+
+    Found 2026-11-15 while investigating why GUI studies kept arriving with one boundary
+    condition. `[BCs]` is keyed by name, so two BCs called `hot` produce a file with one
+    `hot` block: valid HIT, round-trips perfectly, and solves a different problem. Nothing
+    downstream can catch it — which is precisely CLAUDE.md section 8's failure mode.
+
+    The dock made this reachable: its name field defaulted to `hot` and never reset, so
+    changing only the boundary and value gave two identically named conditions.
+    """
+
+    def test_two_bcs_with_the_same_name_are_refused(self, plate_study):
+        from moosebridge.core import physics
+
+        plate_study.bcs = [
+            {"name": "hot", "type": "dirichlet", "variable": "T",
+             "boundary": "left", "value": 500.0},
+            {"name": "hot", "type": "dirichlet", "variable": "T",
+             "boundary": "right", "value": 300.0},
+        ]
+        with pytest.raises(hw.InputGenError) as excinfo:
+            hw.build(plate_study, physics.plugins_for(plate_study.physics))
+
+        message = str(excinfo.value)
+        assert "both named 'hot'" in message
+        # Naming both boundaries is what makes the message actionable.
+        assert "left" in message and "right" in message
+
+    def test_distinct_names_on_the_same_boundary_are_fine(self, plate_study):
+        """Only the *name* collides in HIT; two conditions on one boundary are legal."""
+        from moosebridge.core import physics
+
+        plate_study.bcs = [
+            {"name": "hot", "type": "dirichlet", "variable": "T",
+             "boundary": "left", "value": 500.0},
+            {"name": "also_hot", "type": "dirichlet", "variable": "T",
+             "boundary": "left", "value": 500.0},
+        ]
+        root = hw.build(plate_study, physics.plugins_for(plate_study.physics))
+        bcs = root.child("BCs")
+        assert {child.name for child in bcs.children} == {"hot", "also_hot"}
+
+    def test_both_bcs_survive_into_the_tree(self, plate_study):
+        """The regression this is really guarding: two BCs in, two BCs out."""
+        from moosebridge.core import physics
+
+        root = hw.build(plate_study, physics.plugins_for(plate_study.physics))
+        bcs = root.child("BCs")
+        assert len(bcs.children) == len(plate_study.bcs) == 2
+
+    def test_duplicate_postprocessor_names_are_refused(self, plate_study):
+        from moosebridge.core import physics
+
+        plate_study.postprocessors = [
+            {"name": "T_max", "type": "NodalExtremeValue", "variable": "T",
+             "value_type": "max"},
+            {"name": "T_max", "type": "NodalExtremeValue", "variable": "T",
+             "value_type": "min"},
+        ]
+        with pytest.raises(hw.InputGenError, match="both named 'T_max'"):
+            hw.build(plate_study, physics.plugins_for(plate_study.physics))
+
+
 class TestBuild:
     def test_mesh_type_is_translated(self, plate_study):
         from moosebridge.core import physics

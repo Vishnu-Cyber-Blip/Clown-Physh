@@ -443,6 +443,21 @@ needs the VCR **last frame** button for the same reason.
 
 This is also why `final_values()` reads the **last** CSV row, not the first.
 
+## A HIT block is keyed by name, so duplicate names silently drop entries
+
+`[BCs]`, `[Postprocessors]` and friends are name-keyed, so building them as a Python dict
+means a repeated name **overwrites** the earlier entry. The generated file is valid HIT, it
+round-trips perfectly against the pinned `pyhit`, and it solves a *different problem* —
+nothing downstream can detect it. Two boundary conditions both called `hot` become one.
+
+`hit_writer._bc_blocks` and `_named_list_blocks` now raise `InputGenError` naming both
+entries and their boundaries. Found 2026-11-15 while investigating why GUI studies kept
+arriving with a single BC; the dock's name field defaulted to `hot` and never reset, so
+changing only the boundary and value walked straight into it.
+
+The dock now suggests a name from the chosen boundary (`clamped` → `clamped_bc`), replacing
+only a suggestion the user has not edited — so untouched defaults cannot collide.
+
 ## One Dirichlet boundary gives a uniform field, and that is not an error
 
 Steady conduction with exactly one Dirichlet boundary and no flux condition is **well

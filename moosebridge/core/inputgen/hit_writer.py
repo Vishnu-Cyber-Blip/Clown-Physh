@@ -149,6 +149,7 @@ def _mesh_blocks(study: Study) -> Dict[str, Any]:
 
 def _bc_blocks(study: Study) -> Dict[str, Any]:
     bcs: Dict[str, Any] = {}
+    seen: Dict[str, Any] = {}
     for bc in study.bcs:
         kind = bc.get("type")
         if kind not in BC_TYPES:
@@ -156,6 +157,21 @@ def _bc_blocks(study: Study) -> Dict[str, Any]:
                 f"BC '{bc.get('name')}' has unknown type '{kind}'; "
                 f"expected one of {sorted(BC_TYPES)}"
             )
+
+        name = bc["name"]
+        # A HIT block is keyed by name, so a repeat would overwrite the earlier one and
+        # quietly drop a boundary condition from the solve. The file would still be valid
+        # HIT and would still round-trip, so nothing downstream would notice — the solve
+        # would simply be of a different problem (CLAUDE.md section 8's failure mode).
+        if name in seen:
+            raise InputGenError(
+                f"two boundary conditions are both named '{name}' — one on "
+                f"'{seen[name]}' and one on '{bc['boundary']}'. A MOOSE [BCs] block is "
+                f"keyed by name, so only the last would survive and the other would be "
+                f"silently dropped. Give them distinct names."
+            )
+        seen[name] = bc["boundary"]
+
         params: Dict[str, Any] = {
             "type": BC_TYPES[kind],
             "variable": bc["variable"],
@@ -163,7 +179,7 @@ def _bc_blocks(study: Study) -> Dict[str, Any]:
         }
         if "value" in bc:
             params["value"] = bc["value"]
-        bcs[bc["name"]] = params
+        bcs[name] = params
     return {"BCs": bcs} if bcs else {}
 
 
@@ -172,11 +188,19 @@ def _named_list_blocks(entries: Sequence[Mapping[str, Any]], block: str) -> Dict
 
     Used for the MOOSE-verbatim sections (postprocessors), where study.json keys pass
     straight through to HIT.
+
+    Duplicate names are refused for the same reason as in :func:`_bc_blocks`: the target is
+    a name-keyed HIT block, so a repeat silently discards an entry rather than failing.
     """
     out: Dict[str, Any] = {}
     for entry in entries:
-        params = {k: v for k, v in entry.items() if k != "name"}
-        out[entry["name"]] = params
+        name = entry["name"]
+        if name in out:
+            raise InputGenError(
+                f"two entries in [{block}] are both named '{name}'. The block is keyed by "
+                f"name, so only the last would survive. Give them distinct names."
+            )
+        out[name] = {k: v for k, v in entry.items() if k != "name"}
     return {block: out} if out else {}
 
 

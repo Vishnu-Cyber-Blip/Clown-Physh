@@ -69,11 +69,17 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
     class MooseBridgeDock(qt.QDockWidget):
         """Five tabs over one controller."""
 
+        #: Name offered before any boundary has been chosen.
+        SUGGESTED_BC_NAME = "hot"
+
         def __init__(self, parent=None):
             super().__init__(TITLE, parent)
             self.setObjectName(OBJECT_NAME)
             self.controller = DockController(FormState(), studies_root=studies_root)
             self._meshes: List[Any] = []
+            #: The last name this dock proposed. Lets `_on_bc_boundary_changed` tell an
+            #: untouched suggestion from a name the user typed, and only replace the former.
+            self._suggested_bc_name = self.SUGGESTED_BC_NAME
             self._timer = qt.QTimer(self)
             self._timer.setInterval(POLL_INTERVAL_MS)
             self._timer.timeout.connect(self._on_tick)
@@ -184,35 +190,86 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             return page
 
         def _bcs_tab(self):
+            """One BC per row, entered through a labelled form.
+
+            The first version of this tab put five unlabelled widgets on a single line. In
+            a dock panel roughly 450 px wide that is ~80 px each, with nothing indicating
+            that the row defines *one* boundary condition and must be used once per
+            boundary. Three GUI attempts in a row produced single-BC studies as a result —
+            which solve to a uniform field and look like a broken solver. The layout is the
+            fix, not a note in the documentation.
+            """
             page = qt.QWidget()
             layout = qt.QVBoxLayout(page)
+
+            instruction = qt.QLabel(
+                "One row per boundary. Most studies need at least two — add one, then "
+                "change the boundary and value and add again."
+            )
+            instruction.setWordWrap(True)
+            layout.addWidget(instruction)
 
             self.bc_table = qt.QTableWidget(0, 3)
             self.bc_table.setHorizontalHeaderLabels(["name", "boundary", "value (K)"])
             self.bc_table.horizontalHeader().setStretchLastSection(True)
-            layout.addWidget(self.bc_table)
+            layout.addWidget(self.bc_table, 1)
 
-            row = qt.QHBoxLayout()
-            self.bc_name = qt.QLineEdit("hot")
+            entry = qt.QWidget()
+            form = qt.QFormLayout(entry)
+
             self.bc_boundary = qt.QComboBox()
             self.bc_boundary.setToolTip(
                 "Only names the mesh really provides — read from the converter's sidecar, "
                 "so a BC cannot name a boundary MOOSE will never see."
             )
+            form.addRow("Boundary", self.bc_boundary)
+
+            self.bc_name = qt.QLineEdit(self.SUGGESTED_BC_NAME)
+            self.bc_name.setToolTip(
+                "Must be unique. A MOOSE [BCs] block is keyed by name, so two conditions "
+                "sharing one would collapse into a single entry."
+            )
+            form.addRow("Name", self.bc_name)
+
             self.bc_value = qt.QDoubleSpinBox()
             self.bc_value.setRange(-1e9, 1e9)
             self.bc_value.setValue(500.0)
-            add = qt.QPushButton("Add")
-            remove = qt.QPushButton("Remove")
+            self.bc_value.setSuffix(" K")
+            form.addRow("Value", self.bc_value)
+
+            # Suggest a name from the boundary, so a user who never touches the name field
+            # still ends up with distinct names rather than two called "hot".
+            self.bc_boundary.currentTextChanged.connect(self._on_bc_boundary_changed)
+
+            buttons = qt.QHBoxLayout()
+            add = qt.QPushButton("Add this boundary condition")
+            remove = qt.QPushButton("Remove selected")
             add.clicked.connect(self._on_add_bc)
             remove.clicked.connect(self._on_remove_bc)
-            for widget in (self.bc_name, self.bc_boundary, self.bc_value, add, remove):
-                row.addWidget(widget)
+            buttons.addWidget(add, 1)
+            buttons.addWidget(remove)
             holder = qt.QWidget()
-            holder.setLayout(row)
+            holder.setLayout(buttons)
+
+            layout.addWidget(entry)
             layout.addWidget(holder)
 
             return page
+
+        def _on_bc_boundary_changed(self, boundary: str) -> None:
+            """Propose a distinct name for the newly chosen boundary.
+
+            Only overwrites a name the user has not edited — tracked by comparing against
+            the last suggestion — so a deliberate name is never clobbered.
+            """
+            if not boundary:
+                return
+            current = self.bc_name.text().strip()
+            if current and current != self._suggested_bc_name:
+                return  # the user typed their own; leave it alone
+            suggestion = f"{boundary}_bc"
+            self._suggested_bc_name = suggestion
+            self.bc_name.setText(suggestion)
 
         def _solver_tab(self):
             page = qt.QWidget()

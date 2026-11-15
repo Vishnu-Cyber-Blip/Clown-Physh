@@ -261,6 +261,54 @@ class TestValidateAndSave:
         assert study.mesh["file"] == "mesh/plate.med"
 
 
+class TestTwoBoundaryConditionsSurvive:
+    """The regression three GUI attempts hit: a study arriving with one BC instead of two.
+
+    Each attempt produced a uniform field, which looks like a solver fault and is not. The
+    causes were a cramped unlabelled entry row and, had the second BC ever been added
+    without renaming, a silent collapse in hit_writer. This asserts the whole path:
+    two BCs in the form reach study.json, and reach case.i.
+    """
+
+    def _two_bc_controller(self, fixtures_dir, tmp_path):
+        form = plate_form()  # already carries hot/clamped/500 and cold/loaded/300
+        controller = DockController(form, studies_root=tmp_path)
+        controller.inspect_mesh(plate_mesh(fixtures_dir))
+        controller.export_mesh("plate")
+        return controller
+
+    def test_both_reach_study_json(self, fixtures_dir, tmp_path):
+        from moosebridge.core.study import Study
+
+        controller = self._two_bc_controller(fixtures_dir, tmp_path)
+        assert controller.save().ok
+
+        study = Study.load(controller.study_dir)
+        assert len(study.bcs) == 2, "a lost BC is how a study silently solves flat"
+        assert [bc["boundary"] for bc in study.bcs] == ["clamped", "loaded"]
+        assert [bc["value"] for bc in study.bcs] == [500.0, 300.0]
+
+    def test_both_reach_the_generated_input(self, fixtures_dir, tmp_path):
+        from moosebridge.core import workflow
+
+        controller = self._two_bc_controller(fixtures_dir, tmp_path)
+        controller.save()
+
+        text = workflow.generate(controller.study_dir).read_text(encoding="utf-8")
+        assert "boundary = clamped" in text
+        assert "boundary = loaded" in text
+        assert "value = 500" in text and "value = 300" in text
+
+    def test_two_bcs_produce_no_uniform_field_warning(self, fixtures_dir, tmp_path):
+        """The warning exists for the one-BC case; it must stay quiet for a real gradient."""
+        controller = self._two_bc_controller(fixtures_dir, tmp_path)
+        controller.save()
+
+        result = controller.validate()
+        assert result.ok
+        assert result.warnings == []
+
+
 class TestWarningsDoNotBlock:
     """A warning must reach the user without disabling Run.
 
