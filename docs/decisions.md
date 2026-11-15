@@ -395,3 +395,110 @@ there as exactly `0` while every other check stays green.
 
 **Scope.** Steady, small strain, one material. `FINITE` strain is refused by the composite
 as unverified. The dock is still heat-only; example 03 runs from the CLI.
+
+## D14 — verbatim `blocks` reach all of MOOSE; the syntax dump advises, MOOSE decides
+
+**Date:** 2026-11-15 · **Status:** accepted
+
+Through Phase 4 a physics existed in the bridge only if someone had written a plugin for
+it. That cannot scale to "everything MOOSE offers": the pinned image has 103 top-level
+blocks and 425 kernel types alone.
+
+**`study.json` gains an optional top-level `blocks`**: a nested mapping in MOOSE's own
+vocabulary, the same shape `executioner` always had — a mapping is a block, anything else a
+parameter. `hit_writer.build` merges it after the plugins with the existing
+`merge_mappings`, so it can *extend* what a plugin emitted (one more kernel) but cannot
+silently *redefine* it; a clash is refused. `physics` may be empty when `blocks` carries
+the whole problem. A study is therefore plugins only, plugins plus blocks, or blocks only.
+Nothing downstream changed: `block_from_mapping` already rendered arbitrary nesting and the
+round-trip check already compared it.
+
+This is how fluids arrived without a fluids plugin: the `channel_flow` template is one
+`[Physics/NavierStokes/Flow]` block and a functor material.
+
+**Two checks now look at such a study, with different authority.**
+
+| | `core/syntax.py` | `moose-opt --check-input` |
+|---|---|---|
+| Knows | syntax: blocks, types, parameters, options | everything: it builds the problem |
+| Cost | instant, no container | a container start, a few seconds |
+| Verdict | **advice** — never blocks | **decides** — a refusal stops the run |
+| Used for | forms, search, flagging a slip while typing | the gate before every solve |
+
+The dump cannot know that a kernel needs a material property another block must supply, so
+treating its findings as errors would refuse valid studies. Treating them as advice costs
+nothing, because MOOSE's own check runs before every solve (`workflow.submit`, and
+`moosebridge check` without solving) and is the judge. A refused input leaves no run
+folder behind.
+
+One consequence was accepted knowingly: the "every BC acts on a variable some physics
+solves for" check (audit R7) stands down when `blocks` is present. An action there can
+create variables the bridge cannot see — the Navier–Stokes block creates `vel_x` — so
+refusing would be a false alarm, and MOOSE's check covers the case.
+
+**The dump is fetched once per image digest and cached** under
+`<studies_root>/.moosebridge/` — the one directory the container can write to (D3). It is a
+cache in the strict sense: deleting it costs a 30-second regeneration, and the digest in
+the filename means a moved pin can never read a stale syntax. Its format was measured, not
+recalled; `docs/quick-facts.md` records it.
+
+## D16 — MultiApps comes after Phase 5
+
+**Date:** 2026-11-15 · **Status:** accepted (deferred work)
+
+Decided with the user, twice: at Phase 4 (D13) and again at the start of Phase 5. Recorded
+here so the reason and the shape of the work are not re-derived.
+
+It needs the pipeline to carry **more than one input file** per study: `study.json` to hold
+named sub-app inputs, `hit_writer` to emit each, `verify` to round-trip each,
+`runner/docker.prepare` to copy each into the run folder (MOOSE resolves a sub-app's input
+relative to the main one), and `results` to tell their outputs apart. `[MultiApps]` and
+`[Transfers]` themselves already fit in `blocks`.
+
+It was put after Phase 5 because it mainly pays off for physics with different time scales,
+and transient solves only became reachable in Phase 5.
+
+## D15 — plugins describe their own forms; the dock renders them
+
+**Date:** 2026-11-15 · **Status:** accepted
+
+`CLAUDE.md` §6 sets Phase 5's exit criterion as *"new physics addable without UI code"*.
+Through Phase 4 the dock was hard-wired to heat conduction: a "Temperature variable" field,
+three thermal properties as spin boxes, every boundary value in kelvin. Solid mechanics and
+the coupled physics existed in `core` and could not be reached from the GUI.
+
+**A plugin now says what it needs, as data.** `PhysicsPlugin.form()` returns a list of
+`FormField`s — key, label, kind, default, units, and whether the value belongs in the
+physics entry or on the material. Alongside it: `variables_for(dim)` (what a BC may act
+on), `bc_units(variable, kind)` and `default_postprocessors(dim)`.
+
+`salome_plugin/study_builder.py` assembles a study from that description and nothing else;
+`dock.py` fills its physics selector from `physics.iter_plugin_classes()` and builds the
+Physics and Materials forms from `form()`. No file under `salome_plugin/` names a physics
+— a unit test scans for it. So dropping a plugin into `core/physics/` is the whole change.
+
+**The criterion is a test.** `tests/unit/test_plugin_forms.py::TestANewPhysicsNeedsNoUiCode`
+defines a physics inside the test, and asserts it appears in the dock's selector, gets a
+form, offers its variable to the BCs tab, and yields a study that generates a valid input.
+
+Three things that shaped it:
+
+- **Text fields, not spin boxes**, for numbers. One widget has to hold both `2.1e11` Pa
+  and `1.2e-05` 1/K. The text is turned into a number by `FormField.cast`, and a bad entry
+  is reported by the field's label through the same path as every other problem.
+- **The coupled form is built from its halves**, as its HIT is (D13): a field added to
+  heat or to solid mechanics appears in thermo-mechanical without being added twice.
+- **Example 05 still has to come out byte for byte.** `FormState` kept its named
+  attributes; a new `values` dictionary takes precedence, and a named attribute is
+  honoured only when it differs from its own default. The existing test was not touched.
+
+**The Advanced tab is the other half.** Plugins cover physics someone has written
+validation for; `salome_plugin/advanced.py` covers the rest by editing the study's
+verbatim `blocks` (D14) with forms generated from MOOSE's syntax dump. Parameters whose
+type is a boundary, a block or a variable are offered from the mesh's groups and the
+study's variables — §2.4's contract, carried into the generic editor. An `[Executioner]`
+added there *replaces* the Solver tab's, since merging two that disagree about `type`
+would be refused; that is how a transient solve is set up from the dock.
+
+As with D12, none of that logic is in `dock.py`. What stays unverifiable without a person
+at the desktop is, again, only whether a widget is wired to its method.

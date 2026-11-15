@@ -1,0 +1,6 @@
+Time-dependent heat conduction in a 2D plate (verbatim blocks, no plugin).
+
+A 0.1 x 0.1 m steel plate starts at 300 K; its left edge is raised to 500 K and the
+right edge is held at 300 K. Twenty time steps of 10 s show the heat front moving in.
+Written entirely in `blocks`, so it doubles as the example of a study with no plugin:
+variables, kernels (conduction + the time-derivative term) and materials are spelled out.

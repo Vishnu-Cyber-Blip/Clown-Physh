@@ -14,18 +14,25 @@ the dock (decision D9) applies one level up.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core import physics, platform
+from ..core.physics.base import FormField, PhysicsPlugin
 from ..core.mesh import export as mesh_export
 from ..core.study import STUDY_NAME_PATTERN, Study, StudyError, validate_against_schema
 
 #: What a GUI-created study's mesh is called inside its folder. A study owns its mesh
 #: (section 2.6), so the dock exports into the study rather than referring outward.
 MESH_SUBDIR = "mesh"
+
+
+#: ``FormState.physics_type`` for a study with no guided physics: everything is in the
+#: Advanced tab's verbatim blocks.
+NO_PHYSICS = ""
 
 
 class StudyBuildError(ValueError):
@@ -99,6 +106,101 @@ class FormState:
     bcs: List[BCForm] = field(default_factory=list)
     solve_type: str = "NEWTON"
     postprocessors: bool = True
+    #: Values for the chosen plugin's form fields, by ``FormField.key`` (decision D15).
+    #: This is what the dock fills in. A key that is absent falls back to the named
+    #: attribute above when there is one (``variable``, ``initial_condition``, the
+    #: material's properties) and otherwise to the field's own default — so form state
+    #: written before plugins described their forms still means what it meant.
+    values: Dict[str, Any] = field(default_factory=dict)
+    #: MOOSE-verbatim blocks from the Advanced tab (decision D14), merged after the
+    #: physics. With ``physics_type = NO_PHYSICS`` they are the whole problem.
+    blocks: Dict[str, Any] = field(default_factory=dict)
+
+
+_UNSET = object()
+
+#: Defaults of the pre-D15 named attributes, used by :func:`field_value` to tell "set by
+#: the caller" from "left alone".
+_LEGACY_DEFAULTS: Dict[type, Dict[str, Any]] = {
+    FormState: {"variable": "T", "initial_condition": 300.0},
+    MaterialForm: {"thermal_conductivity": 45.0, "specific_heat": 460.0, "density": 7850.0},
+}
+
+
+# -- what the plugins offer -----------------------------------------------------------
+
+
+def physics_choices() -> List[Tuple[str, str]]:
+    """``(name, label)`` for every discovered physics — the dock's selector.
+
+    Read from the plugin registry each time, never from a list kept here: a plugin dropped
+    into ``core/physics/`` appears in the dock with no change to any UI code, which is
+    Phase 5's exit criterion.
+    """
+    return [(cls.name, cls.label or cls.name) for cls in physics.iter_plugin_classes()]
+
+
+def form_fields(physics_type: str) -> List[FormField]:
+    """The form the plugin for *physics_type* asks for."""
+    return list(physics.get(physics_type).form())
+
+
+def field_value(form: FormState, entry: FormField) -> Any:
+    """The value *form* holds for *entry*, cast to the field's type."""
+    if entry.key in form.values:
+        raw = form.values[entry.key]
+    else:
+        # The named attributes predate plugin-described forms. One is honoured only when
+        # it was actually set — that is, when it differs from its own default. Otherwise
+        # the plugin's default wins, so a physics whose variable is `c` is not handed the
+        # `T` that FormState happens to default to.
+        holder = form if entry.target == "physics" else form.material
+        legacy = _LEGACY_DEFAULTS[type(holder)].get(entry.key, _UNSET)
+        current = getattr(holder, entry.key, _UNSET) if legacy is not _UNSET else _UNSET
+        raw = current if current is not _UNSET and current != legacy else entry.default
+    try:
+        return entry.cast(raw)
+    except ValueError as exc:
+        raise StudyBuildError(str(exc)) from exc
+
+
+def plugin_for(form: FormState) -> PhysicsPlugin:
+    """The plugin the form selects, built from the form's physics-side values."""
+    try:
+        cls = physics.get(form.physics_type)
+    except StudyError as exc:
+        raise StudyBuildError(str(exc)) from exc
+    settings = {
+        entry.key: field_value(form, entry) for entry in cls.form() if entry.target == "physics"
+    }
+    return cls(dict(settings, type=form.physics_type))
+
+
+def bc_variables(form: FormState) -> List[str]:
+    """Variables a boundary condition may act on, for the BCs tab's selector.
+
+    The physics' own, then any declared under [Variables] in the verbatim blocks. Variables
+    a MOOSE action creates cannot be seen from here, so the dock's selector stays editable.
+    """
+    from . import advanced
+
+    own = [] if form.physics_type == NO_PHYSICS else plugin_for(form).variables_for(int(form.dim))
+    return advanced.variables_in(form.blocks, own)
+
+
+def bc_units(form: FormState, variable: str, kind: str) -> str:
+    if form.physics_type == NO_PHYSICS:
+        return ""
+    plugin = plugin_for(form)
+    if variable not in plugin.variables_for(int(form.dim)):
+        return ""  # a variable from the verbatim blocks: its units are the user's to know
+    return plugin.bc_units(variable, kind)
+
+
+def primary_variable(form: FormState) -> str:
+    """The field ParaVis should colour by when a result is opened."""
+    variables = bc_variables(form)
+    return variables[0] if variables else ""
 
 
 # -- building -------------------------------------------------------------------------
@@ -125,15 +227,46 @@ def build_study(form: FormState) -> Study:
         "file": str(form.mesh_file),
     }
 
-    physics_entry: Dict[str, Any] = {
-        "type": form.physics_type,
-        "variable": form.variable,
-        "initial_condition": float(form.initial_condition),
-        "material": form.material.name,
-    }
-    boundaries = [bc.boundary for bc in form.bcs]
-    if boundaries:
-        physics_entry["boundaries"] = boundaries
+    # Everything physics-specific comes from the plugin's own form description. Nothing
+    # below names a physics, a property or a variable — which is why a new plugin needs no
+    # change here (decision D15).
+    physics_entries: List[Dict[str, Any]] = []
+    material_entries: List[Dict[str, Any]] = []
+    postprocessors: List[Dict[str, Any]] = []
+
+    # NO_PHYSICS: the whole problem is in the Advanced tab's verbatim blocks, and there is
+    # no plugin to ask for a form, a material or postprocessors.
+    if form.physics_type != NO_PHYSICS:
+        plugin = plugin_for(form)
+
+        physics_entry: Dict[str, Any] = {
+            "type": form.physics_type,
+            "material": form.material.name,
+        }
+        material_entry: Dict[str, Any] = {"name": form.material.name}
+        if form.material.block:
+            material_entry["block"] = form.material.block
+        for entry in type(plugin).form():
+            value = field_value(form, entry)
+            if entry.target == "material":
+                material_entry[entry.key] = {"value": value, "units": entry.units}
+            else:
+                physics_entry[entry.key] = value
+
+        # Deduplicated in order: with coupled physics several BCs share one boundary, and
+        # a repeated name in `boundaries` would only repeat the same "missing group"
+        # finding.
+        boundaries: List[str] = []
+        for bc in form.bcs:
+            if bc.boundary not in boundaries:
+                boundaries.append(bc.boundary)
+        if boundaries:
+            physics_entry["boundaries"] = boundaries
+
+        physics_entries.append(physics_entry)
+        material_entries.append(material_entry)
+        if form.postprocessors:
+            postprocessors = plugin.default_postprocessors(int(form.dim))
 
     executioner: Dict[str, Any] = {
         "type": "Steady",
@@ -142,33 +275,25 @@ def build_study(form: FormState) -> Study:
         "petsc_options_value": ["lu"],
     }
 
-    postprocessors: List[Dict[str, Any]] = []
-    if form.postprocessors:
-        postprocessors = [
-            {
-                "name": f"{form.variable}_max",
-                "type": "NodalExtremeValue",
-                "variable": form.variable,
-                "value_type": "max",
-            },
-            {
-                "name": f"{form.variable}_min",
-                "type": "NodalExtremeValue",
-                "variable": form.variable,
-                "value_type": "min",
-            },
-        ]
+    # An [Executioner] written in the Advanced tab *replaces* the Solver tab's rather than
+    # merging with it: the two would otherwise disagree about `type`, and merging refuses
+    # a redefinition. This is how a Transient solve is set up from the dock.
+    blocks = copy.deepcopy(form.blocks)
+    custom_executioner = blocks.pop("Executioner", None)
+    if isinstance(custom_executioner, dict) and custom_executioner:
+        executioner = custom_executioner
 
     study = Study(
         name=str(form.name).strip(),
         units="SI",
         mesh=mesh,
-        physics=[physics_entry],
-        materials=[form.material.to_dict()],
+        physics=physics_entries,
+        materials=material_entries,
         bcs=[bc.to_dict() for bc in form.bcs],
         executioner=executioner,
         postprocessors=postprocessors,
         outputs={"exodus": True, "csv": True},
+        blocks=blocks,
     )
 
     # The same schema `Study.load` applies, run before anything is written — so the dock

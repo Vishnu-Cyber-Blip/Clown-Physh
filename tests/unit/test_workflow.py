@@ -175,6 +175,75 @@ class TestSolverGuardComesFirst:
         assert ran == []
 
 
+class TestMooseChecksTheInputBeforeSolving:
+    """`moose-opt --check-input` runs on the prepared run folder before the solve starts.
+
+    The fake runner stands in for the container; tests/integration covers the real one.
+    """
+
+    class FakeRunner:
+        def __init__(self, accept: bool, output: str = ""):
+            from moosebridge.core.runner.docker import InputCheck
+
+            self._result = InputCheck(ok=accept, output=output)
+            self.calls = []
+
+        def prepare(self, input_file, run_dir, mesh_file=None):
+            self.calls.append("prepare")
+            return run_dir
+
+        def check_input(self, run_dir):
+            self.calls.append("check_input")
+            return self._result
+
+        def submit(self, input_file, run_dir, ncpus=1, mesh_file=None):
+            self.calls.append("submit")
+            return run_dir.name
+
+    def _study(self, tmp_path, monkeypatch):
+        from moosebridge.core import platform
+
+        root = tmp_path / "studies"
+        _write_minimal(root / "plate")
+        monkeypatch.setattr(platform, "assert_solver_available", lambda image=None: None)
+        monkeypatch.setattr(workflow, "generate", lambda d: root / "plate" / "input" / "case.i")
+        return root
+
+    def test_an_accepted_input_is_solved(self, tmp_path, monkeypatch):
+        root = self._study(tmp_path, monkeypatch)
+        runner = self.FakeRunner(accept=True)
+        submitted = workflow.submit(root / "plate", studies_root=root, verify_input=False, runner=runner)
+        assert runner.calls == ["prepare", "check_input", "submit"]
+        assert submitted.run_dir.is_dir()
+
+    def test_a_refused_input_is_never_solved_and_leaves_no_run_folder(self, tmp_path, monkeypatch):
+        root = self._study(tmp_path, monkeypatch)
+        output = (
+            "\x1b[31m*** ERROR ***\x1b[39m\n"
+            "case.i:12.5: A 'Difusion' is not a registered object.\n\n"
+            "Stack frames: 13\n0: libMesh::print_trace(std::ostream&)\n"
+        )
+        runner = self.FakeRunner(accept=False, output=output)
+
+        with pytest.raises(workflow.InputRejected) as excinfo:
+            workflow.submit(root / "plate", studies_root=root, verify_input=False, runner=runner)
+
+        message = str(excinfo.value)
+        assert "MOOSE refused the input before solving" in message
+        assert "'Difusion' is not a registered object" in message
+        assert "Stack frames" not in message and "\x1b" not in message
+        assert "submit" not in runner.calls
+        assert list((root / "plate" / "runs").iterdir()) == []
+
+    def test_the_check_can_be_skipped(self, tmp_path, monkeypatch):
+        root = self._study(tmp_path, monkeypatch)
+        runner = self.FakeRunner(accept=False)
+        workflow.submit(
+            root / "plate", studies_root=root, verify_input=False, runner=runner, check_input=False
+        )
+        assert runner.calls == ["prepare", "submit"]
+
+
 class TestStudyJsonPath:
     """The CLI's help offers "a path to study.json"; it has to work (audit R4)."""
 

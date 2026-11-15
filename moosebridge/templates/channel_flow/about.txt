@@ -1,0 +1,6 @@
+Steady incompressible flow in a 2D channel (verbatim blocks, Navier-Stokes module).
+
+A 5 x 1 channel: uniform inflow of 1 on the left, no-slip walls top and bottom, fixed
+pressure at the outlet on the right. Density 1, viscosity 0.01 (Reynolds number 100).
+The whole fluid problem is one [Physics/NavierStokes/Flow] block, which creates the
+velocity and pressure variables itself (finite volume).

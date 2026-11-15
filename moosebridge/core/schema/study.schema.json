@@ -6,6 +6,17 @@
   "type": "object",
   "required": ["name", "mesh", "physics", "executioner"],
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "properties": { "physics": { "minItems": 1 } },
+      "description": "Either at least one physics plugin..."
+    },
+    {
+      "required": ["blocks"],
+      "properties": { "blocks": { "minProperties": 1 } },
+      "description": "...or verbatim blocks. A study with neither has no equations to solve."
+    }
+  ],
   "definitions": {
     "hitName": {
       "type": "string",
@@ -65,10 +76,13 @@
         }
       ]
     },
+    "blocks": {
+      "type": "object",
+      "description": "MOOSE-verbatim blocks, merged into the input after the physics plugins (decision D14). A nested object in MOOSE's own vocabulary: an object value is a block, anything else is a parameter — e.g. {\"Kernels\": {\"time\": {\"type\": \"TimeDerivative\", \"variable\": \"T\"}}}. A block that clashes with what a plugin emits is refused rather than overwritten."
+    },
     "physics": {
       "type": "array",
-      "minItems": 1,
-      "description": "One entry per physics. 'type' selects an auto-discovered PhysicsPlugin; remaining keys are that plugin's settings.",
+      "description": "One entry per physics. 'type' selects an auto-discovered PhysicsPlugin; remaining keys are that plugin's settings. May be empty when 'blocks' carries the whole problem.",
       "items": {
         "type": "object",
         "required": ["type"],

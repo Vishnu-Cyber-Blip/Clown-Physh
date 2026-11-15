@@ -180,6 +180,63 @@ def roundtrip_verify(study_dir: Path, input_file: Path, studies_root: Path):
     return verify.roundtrip(input_file, expected=tree, studies_root=studies_root)
 
 
+class InputRejected(WorkflowError):
+    """MOOSE's own input check refused the generated input."""
+
+
+def assert_input_accepted(runner: docker_runner.DockerRunner, run_dir: Path) -> None:
+    """Run ``moose-opt --check-input`` on a prepared run folder; raise if MOOSE refuses.
+
+    The round-trip verify proves the file *parses* and says what the writer meant. This
+    proves MOOSE can *build the problem* from it: every object type exists, every required
+    parameter is there, every coupled variable resolves. For a study with verbatim
+    ``blocks`` it is the only check that understands what was written (decision D14).
+    """
+    from .results.report import error_excerpt, strip_ansi
+
+    result = runner.check_input(run_dir)
+    if result.ok:
+        return
+    text = strip_ansi(result.output)
+    message = error_excerpt(text, lines=12) or "\n".join(text.strip().splitlines()[-12:])
+    raise InputRejected(f"MOOSE refused the input before solving:\n{message}")
+
+
+def check(
+    study_dir: Path,
+    studies_root: Optional[Path] = None,
+    verify_input: bool = True,
+) -> Path:
+    """Stage, generate, verify and run MOOSE's input check — everything short of solving.
+
+    Returns the generated input. Leaves no run folder behind: the check runs in a scratch
+    folder inside the study that is removed afterwards.
+    """
+    studies_root = Path(studies_root) if studies_root else platform.studies_root()
+    if not studies_root.is_dir():
+        raise WorkflowError(
+            f"studies root does not exist: {studies_root}\n"
+            f"Create it, or set {platform.STUDIES_ROOT_ENV}."
+        )
+    staged_dir = stage(study_dir, studies_root)
+    platform.assert_runnable_study_path(staged_dir, studies_root)
+    platform.assert_solver_available()
+
+    input_file = generate(staged_dir)
+    if verify_input:
+        roundtrip_verify(staged_dir, input_file, studies_root)
+
+    runner = docker_runner.DockerRunner(studies_root=studies_root)
+    scratch = staged_dir / "_check"
+    shutil.rmtree(scratch, ignore_errors=True)
+    try:
+        runner.prepare(input_file, scratch, Study.load(staged_dir).mesh_exodus())
+        assert_input_accepted(runner, scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return input_file
+
+
 # -- submission -----------------------------------------------------------------------
 
 
@@ -215,6 +272,7 @@ def submit(
     ncpus: int = 1,
     verify_input: bool = True,
     runner: Optional[docker_runner.DockerRunner] = None,
+    check_input: bool = True,
 ) -> SubmittedRun:
     """Stage, convert, generate, verify and start solving. Returns once MOOSE is running.
 
@@ -240,14 +298,20 @@ def submit(
     if verify_input:
         roundtrip_verify(staged_dir, input_file, studies_root)
 
-    run_dir = new_run_dir(staged_dir)
     runner = runner or docker_runner.DockerRunner(studies_root=studies_root)
-    job_id = runner.submit(
-        input_file,
-        run_dir,
-        ncpus=ncpus,
-        mesh_file=Study.load(staged_dir).mesh_exodus(),
-    )
+    mesh_file = Study.load(staged_dir).mesh_exodus()
+    run_dir = new_run_dir(staged_dir)
+    try:
+        runner.prepare(input_file, run_dir, mesh_file)
+        if check_input:
+            assert_input_accepted(runner, run_dir)
+    except Exception:
+        # Nothing was solved here, so the folder would only be an empty entry among the
+        # real runs — confusing later, and wrong under "one run = one folder of results".
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
+
+    job_id = runner.submit(input_file, run_dir, ncpus=ncpus, mesh_file=mesh_file)
     return SubmittedRun(
         runner=runner,
         job_id=job_id,

@@ -70,6 +70,22 @@ def test_example_runs_to_completion(staged_study, studies_root):
         assert summary.postprocessors[key] == pytest.approx(want, rel=1e-6)
 
 
+@pytest.mark.parametrize("staged_study", ["03_thermal_expansion_bar"], indirect=True)
+def test_thermal_expansion_also_solves_with_finite_strain(staged_study, studies_root):
+    """FINITE strain with thermal expansion, measured rather than assumed to work."""
+    import json
+
+    raw = json.loads((staged_study / "study.json").read_text(encoding="utf-8"))
+    raw["physics"][0]["strain"] = "FINITE"
+    (staged_study / "study.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    code = cli.main(["run", str(staged_study), "--studies-root", str(studies_root), "--quiet"])
+    assert code == 0
+    summary = report.summarise(sorted((staged_study / "runs").iterdir())[0])
+    assert summary.log.converged is True
+    assert summary.postprocessors["disp_x_max"] == pytest.approx(1.2099060225528e-3, rel=1e-6)
+
+
 @pytest.mark.parametrize("staged_study", ["01_plate_conduction"], indirect=True)
 def test_outputs_are_owned_by_the_host_user(staged_study, studies_root):
     """``--user`` keeps results owned by us, not root (container contract section 3)."""

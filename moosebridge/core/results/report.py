@@ -99,14 +99,27 @@ def parse_log(path: Path) -> LogSummary:
     return summary
 
 
-def _error_excerpt(text: str, lines: int = 6) -> str:
-    """The first few lines after ``*** ERROR ***``, which carry the actual message."""
+def error_excerpt(text: str, lines: int = 6) -> str:
+    """The first few lines after ``*** ERROR ***``, which carry the actual message.
+
+    MOOSE follows the message with a C++ stack trace; that is cut off, since it says
+    nothing a user of the bridge can act on.
+    """
     match = _ERROR.search(text)
     if not match:
         return ""
-    tail = text[match.end() :].splitlines()
-    useful = [line.rstrip() for line in tail if line.strip()][:lines]
+    useful: List[str] = []
+    for line in text[match.end() :].splitlines():
+        if line.startswith("Stack frames:"):
+            break
+        if line.strip():
+            useful.append(line.rstrip())
+        if len(useful) >= lines:
+            break
     return "\n".join(useful)
+
+
+_error_excerpt = error_excerpt
 
 
 def summarise(run_dir: Path) -> RunReport:

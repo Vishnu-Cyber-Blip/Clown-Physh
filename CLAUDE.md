@@ -27,48 +27,61 @@ salome-moose/
 ├── README.md
 ├── pyproject.toml
 ├── env/
-│   ├── moose-env.yml            # conda env for MOOSE (miniforge)
-│   ├── Dockerfile.moose         # alternative: containerised MOOSE
-│   └── install_salome.sh        # downloads/unpacks SALOME binary, sets env
-├── moose_app/                   # optional custom MOOSE app (created with stork.sh) when combined-opt isn't enough
+│   ├── VERSIONS.md              # pinned versions and the verification record
+│   ├── install_prereqs.sh       # apt packages SALOME and the bridge need
+│   ├── install_salome.sh        # unpacks the SALOME binary
+│   ├── install_plugin.sh        # registers the dock with SALOME's plugin manager
+│   └── session_check.sh         # post-reboot readiness check
+├── moose_app/                   # optional custom MOOSE app (empty; the container's moose-opt is used)
 ├── moosebridge/
+│   ├── cli.py                   # run / gen / check / mesh / report / syntax / templates / new
+│   ├── templates/               # ready-made studies, each solved in the container
 │   ├── core/
-│   │   ├── study.py             # Study dataclass: materials, physics, BCs, ICs, solver, outputs
+│   │   ├── study.py             # Study dataclass; the naming rules
 │   │   ├── schema/study.schema.json
+│   │   ├── workflow.py          # stage → convert → generate → verify → check → submit (shared by CLI and dock)
+│   │   ├── syntax.py            # reads `moose-opt --json`: blocks, objects, parameters; advisories
+│   │   ├── templates.py         # the templates library
+│   │   ├── platform.py          # paths, executables, the pinned image
 │   │   ├── physics/             # one plugin per physics, auto-discovered
-│   │   │   ├── base.py          # PhysicsPlugin interface: fields(), required_groups(), to_hit(), validate()
+│   │   │   ├── base.py          # PhysicsPlugin: to_hit(), validate(), warnings(), form()
 │   │   │   ├── heat_transfer.py
 │   │   │   ├── solid_mechanics.py
-│   │   │   └── thermo_mechanical.py
+│   │   │   └── thermo_mechanical.py   # composite of the two above
 │   │   ├── mesh/
-│   │   │   ├── export.py        # SMESH → MED (called from plugin side)
-│   │   │   └── convert.py       # MED → Exodus II, preserving groups as blocks/sidesets/nodesets
+│   │   │   ├── export.py        # SMESH → MED (duck-typed; imports no SALOME)
+│   │   │   ├── convert.py       # MED → Exodus II, preserving groups
+│   │   │   └── elements.py      # element-type and side tables
 │   │   ├── inputgen/
-│   │   │   ├── hit_writer.py    # wraps pyhit
-│   │   │   └── templates/       # Jinja2 HIT snippets per physics
+│   │   │   ├── hit_writer.py    # pure-Python HIT writer (decision D2)
+│   │   │   ├── verify.py        # round-trip through the pinned pyhit, in the container
+│   │   │   └── templates/       # Jinja2 HIT emitters
 │   │   ├── runner/
-│   │   │   ├── base.py          # Runner interface: submit(), status(), cancel(), logs()
-│   │   │   ├── local.py         # subprocess / mpiexec on Linux
-│   │   │   ├── wsl.py           # wsl.exe bridge on Windows
-│   │   │   └── docker.py
-│   │   ├── results/
-│   │   │   ├── exodus.py        # locate outputs, read CSV postprocessors
-│   │   │   └── report.py        # summary table (max stress, max T, etc.)
-│   │   ├── syntax.py            # parses `<moose-app> --json` dump to drive UI forms & validation
-│   │   └── platform.py          # paths, executables, WSL detection
-│   ├── salome_plugin/
-│   │   ├── __init__.py          # registers via salome_pluginsmanager
-│   │   ├── dock.py              # Qt dock panel: Physics / Materials / BCs / Solver / Run
-│   │   ├── group_picker.py      # lists SMESH groups from active study
-│   │   └── paravis_loader.py    # opens Exodus in ParaVis, applies default pipeline
-│   └── cli.py                   # `moosebridge run study/` — headless path, same core
+│   │   │   ├── base.py          # Runner interface
+│   │   │   ├── docker.py        # primary runner (decision D1); cancel; MOOSE's input check
+│   │   │   └── local.py         # stub for a future native MOOSE
+│   │   └── results/
+│   │       ├── exodus.py        # locate outputs, read CSV postprocessors
+│   │       └── report.py        # run summary; log parsing
+│   └── salome_plugin/
+│       ├── __init__.py          # registers via salome_pluginsmanager
+│       ├── dock.py              # Qt dock: widgets only (decision D12)
+│       ├── controller.py        # every button's behaviour; no SALOME, no Qt
+│       ├── study_builder.py     # form state → Study, from the plugins' form(); no SALOME, no Qt
+│       ├── advanced.py          # the Advanced tab's logic: any MOOSE block; no SALOME, no Qt
+│       ├── group_picker.py      # the only module that imports SMESH
+│       └── paravis_loader.py    # opens Exodus in ParaVis
 ├── tests/
 │   ├── unit/
-│   └── examples/                # demo studies: geometry script → mesh → run → results open
+│   ├── integration/             # need the pinned container (pytest -m docker)
+│   ├── fixtures/                # MED files from real SMESH; a recorded excerpt of the syntax dump
+│   └── examples/
 │       ├── 01_plate_conduction/
 │       ├── 02_cantilever_beam/
-│       └── 03_thermal_expansion_bar/
-└── docs/
+│       ├── 03_thermal_expansion_bar/
+│       ├── 04_plate_from_smesh/
+│       └── 05_plate_from_dock/
+└── docs/                        # decisions, quick facts, container contract, operating notes, audit
 ```
 
 ## 4. Data flow

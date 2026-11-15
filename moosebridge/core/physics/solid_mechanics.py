@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Sequence
 
 from ..study import Study, material_value
 from .base import (
+    FormField,
     PhysicsPlugin,
     check_boundaries,
     check_material_blocks,
@@ -38,9 +39,39 @@ class SolidMechanics(PhysicsPlugin):
     """Static stress analysis via the QuasiStatic solid mechanics action."""
 
     name = "solid_mechanics"
+    label = "Solid mechanics (static)"
 
     DEFAULT_STRAIN = "SMALL"
     DEFAULT_OUTPUT = ("vonmises_stress",)
+
+    @classmethod
+    def form(cls) -> List[FormField]:
+        return [
+            FormField("strain", "Strain formulation", "choice", cls.DEFAULT_STRAIN,
+                      choices=tuple(STRESS_MATERIAL),
+                      tooltip="SMALL for small deformations; FINITE when rotations or "
+                      "strains are large."),
+            FormField("youngs_modulus", "Young's modulus", "real", 2.1e11, "Pa", "material"),
+            FormField("poissons_ratio", "Poisson's ratio", "real", 0.3, "-", "material"),
+        ]
+
+    def variables_for(self, dim: int) -> List[str]:
+        return self.displacements(dim)
+
+    def bc_units(self, variable: str, kind: str) -> str:
+        return "m" if kind == "dirichlet" else "Pa"
+
+    def default_postprocessors(self, dim: int) -> List[Dict[str, Any]]:
+        found: List[Dict[str, Any]] = []
+        for disp in self.displacements(dim):
+            for value_type in ("max", "min"):
+                found.append({"name": f"{disp}_{value_type}", "type": "NodalExtremeValue",
+                              "variable": disp, "value_type": value_type})
+        outputs = self.settings.get("generate_output", self.DEFAULT_OUTPUT)
+        if "vonmises_stress" in outputs:
+            found.append({"name": "vonmises_max", "type": "ElementExtremeValue",
+                          "variable": "vonmises_stress", "value_type": "max"})
+        return found
 
     def displacements(self, dim: int) -> List[str]:
         return list(_DISPLACEMENTS[:dim])

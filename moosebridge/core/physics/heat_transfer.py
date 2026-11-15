@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Sequence
 
 from ..study import Study, material_value
 from .base import (
+    FormField,
     PhysicsPlugin,
     check_boundaries,
     check_material_blocks,
@@ -27,9 +28,41 @@ class HeatTransfer(PhysicsPlugin):
     """Steady conduction of a single temperature variable."""
 
     name = "heat_transfer"
+    label = "Heat conduction (steady)"
 
     #: Defaults, overridable per study via the physics entry.
     DEFAULT_VARIABLE = "T"
+
+    @classmethod
+    def form(cls) -> List[FormField]:
+        return [
+            FormField("variable", "Temperature variable", "text", cls.DEFAULT_VARIABLE),
+            FormField(
+                "initial_condition", "Starting guess (not a BC)", "real", 300.0, "K",
+                tooltip="Only where the solver starts from. A steady solve does not depend "
+                "on it — every temperature that should hold in the result is a row on the "
+                "BCs tab.",
+            ),
+            FormField("thermal_conductivity", "Thermal conductivity", "real", 45.0,
+                      "W/(m*K)", "material"),
+            FormField("specific_heat", "Specific heat", "real", 460.0, "J/(kg*K)", "material"),
+            FormField("density", "Density", "real", 7850.0, "kg/m^3", "material"),
+        ]
+
+    def variables_for(self, dim: int) -> List[str]:
+        return [self.variable]
+
+    def bc_units(self, variable: str, kind: str) -> str:
+        return "K" if kind == "dirichlet" else "W/m^2"
+
+    def default_postprocessors(self, dim: int) -> List[Dict[str, Any]]:
+        var = self.variable
+        return [
+            {"name": f"{var}_max", "type": "NodalExtremeValue", "variable": var,
+             "value_type": "max"},
+            {"name": f"{var}_min", "type": "NodalExtremeValue", "variable": var,
+             "value_type": "min"},
+        ]
 
     @property
     def variable(self) -> str:

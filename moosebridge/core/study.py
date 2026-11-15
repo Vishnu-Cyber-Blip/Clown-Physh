@@ -63,6 +63,11 @@ class Study:
     executioner: Dict[str, Any] = field(default_factory=dict)
     postprocessors: List[Dict[str, Any]] = field(default_factory=list)
     outputs: Dict[str, Any] = field(default_factory=dict)
+    #: MOOSE-verbatim blocks, merged into the input after the physics plugins (decision
+    #: D14). A nested mapping in the solver's own vocabulary — a mapping is a block, anything
+    #: else a parameter. This is how everything without a plugin gets in: fluids, transient
+    #: kernels, functions, initial conditions. A study may consist of nothing else.
+    blocks: Dict[str, Any] = field(default_factory=dict)
 
     #: Folder the study was loaded from. Not serialised, not hashed.
     directory: Optional[Path] = field(default=None, compare=False, repr=False)
@@ -101,6 +106,10 @@ class Study:
         """Plain data, without ``directory``."""
         data = asdict(self)
         data.pop("directory", None)
+        # Left out when empty, so a study that does not use `blocks` serialises — and
+        # hashes — exactly as it did before the key existed.
+        if not data.get("blocks"):
+            data.pop("blocks", None)
         return data
 
     def dump(self, path: Optional[Path] = None) -> Path:

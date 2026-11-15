@@ -39,6 +39,8 @@ include = ["moosebridge*"]
 [tool.setuptools.package-data]
 "moosebridge.core.inputgen" = ["templates/*.jinja"]
 "moosebridge.core" = ["schema/*.json"]
+# The templates library (core/templates.py): complete studies, one folder each.
+"moosebridge" = ["templates/*/*"]
 
 [tool.ruff]
 line-length = 100

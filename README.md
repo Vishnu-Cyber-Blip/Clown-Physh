@@ -122,7 +122,7 @@ and results open in ParaVis"): the run is verified; opening it in ParaVis is a m
 | Thermal-expansion coupling, syntax measured in the pinned container | ✅ done |
 | Example 03 — bar, 300 K to 500 K, free to expand | ✅ solves: `disp_x_max = 1.2085e-3` m |
 | Every BC checked against the variables the physics solve for | ✅ done |
-| 401 tests (372 unit + 29 docker integration) | ✅ passing |
+| Tests | see the Phase 5 table below for the current count |
 | MultiApps coupling | ⏳ deferred — see D13 |
 | Thermo-mechanical in the dock | ⏳ not started — the dock is heat-only |
 
@@ -133,6 +133,35 @@ python3 -m moosebridge run tests/examples/03_thermal_expansion_bar
 Two parts of the coupling fail without an error when left out — the solve converges with
 zero displacement, or diverges with only a warning. Both are recorded in
 [docs/quick-facts.md](docs/quick-facts.md).
+
+**Phase 5 — complete.** Exit criterion per §6, "new physics addable without UI code", is
+asserted by a test. The new dock has not yet been clicked through in the real desktop.
+
+| Component | State |
+|---|---|
+| Verbatim `blocks` in `study.json` — any MOOSE block, with or without a plugin (D14) | ✅ done |
+| `core/syntax.py` — MOOSE's own syntax dump, cached per image digest | ✅ done |
+| `moose-opt --check-input` before every solve; `moosebridge check` | ✅ done |
+| `core/templates.py` — five templates, each solved in the container | ✅ done |
+| Transient solve (`transient_heat`) and fluid flow (`channel_flow`) | ✅ solve |
+| Finite-strain thermal expansion | ✅ enabled after a container test |
+| 550 tests (504 unit + 46 docker integration) | ✅ passing |
+| Dock: physics selector and forms built from the plugins (D15) | ✅ done, checked offscreen |
+| Dock: Advanced tab — any MOOSE block, forms from MOOSE's syntax | ✅ done, checked offscreen |
+| Click-through of the new dock in the real SALOME desktop | ⏳ needs a human at the GUI |
+| MultiApps | ⏳ after Phase 5 (D16) |
+
+```bash
+python3 -m moosebridge templates                       # what is on offer
+python3 -m moosebridge new channel_flow my_flow        # a fluid-flow study, ready to run
+python3 -m moosebridge check /mnt/d/studies/my_flow    # MOOSE's verdict, without solving
+python3 -m moosebridge run   /mnt/d/studies/my_flow
+python3 -m moosebridge syntax search eigenstrain       # find any MOOSE object
+python3 -m moosebridge syntax show BCs/x DirichletBC   # ...and its parameters
+```
+
+Anything MOOSE offers can now be written into a study's `blocks` and run. What a plugin
+adds on top is validation that understands the physics, and a guided form.
 
 ## Platform
 

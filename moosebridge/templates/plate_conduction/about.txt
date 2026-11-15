@@ -1,0 +1,5 @@
+Steady heat conduction across a 2D plate (heat_transfer plugin).
+
+A 0.1 x 0.1 m steel plate held at 500 K on the left edge and 300 K on the right.
+The simplest complete study: one physics, one material, two boundary conditions.
+Expected: T_max = 500, T_min = 300.

@@ -1,0 +1,5 @@
+Thermal expansion of a 3D bar: conduction and elasticity coupled (thermo_mechanical plugin).
+
+A 1.0 x 0.1 x 0.1 m steel bar, 300 K at the left end and 500 K at the right, free to
+expand. Temperature and displacement are solved together in one input.
+Expected: disp_x_max = 1.2085e-3 m. A value of exactly 0 means the coupling was lost.

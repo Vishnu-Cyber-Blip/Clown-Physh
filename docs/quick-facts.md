@@ -343,6 +343,117 @@ plugins' `fields(study)`. Before 2026-11-15 a BC on a mistyped variable was vali
 plugin, written into the input, and failed only in the solver. `fields()` now takes the
 study, because solid mechanics has one displacement per spatial dimension.
 
+## The syntax dump: `moose-opt --json`, as measured
+
+Measured on the pinned image, 2026-11-15:
+
+- **78 MB** of text, about **30 s** to produce. Never produce it per request.
+- **Not pure JSON.** Deprecation warnings come first; the payload sits between
+  `**START JSON DATA**` and `**END JSON DATA**`.
+- Top level `{"blocks": {...}, "global": {...}}`; **103** top-level blocks; `Kernels`
+  alone offers 425 object types.
+- A node has any of: `actions` (their parameters are the block's own parameters), `types`
+  (object types for a block that takes `type =` itself, e.g. `[Mesh]`, `[Executioner]`),
+  `star` (the node for *any* named child, e.g. `[Kernels/<x>]`), `subblock_types` (inside a
+  `star` node: the object types for that child), `subblocks` (children with fixed names,
+  e.g. `[Executioner/TimeStepper]`).
+- A parameter has `cpp_type`, `basic_type`, `required`, `default` (absent when none),
+  `options` (space-separated string), `description`, `group_name`, `deprecated`,
+  `out_of_range_allowed`.
+
+`core/syntax.py` reduces it to those keys and gzips it: **1.3 MB**, read in 0.2 s, cached at
+`<studies_root>/.moosebridge/syntax-<digest>.json.gz`. `moosebridge syntax fetch` makes it;
+`syntax search <text>` and `syntax show <Block/Path> [Type]` read it.
+
+## The dump marks `type` required where MOOSE defaults it
+
+`[Variables/<name>]` lists `type` as a required parameter, yet a variable block with no
+`type` is valid and is what every example writes. Reporting it flagged four of five working
+examples when the reader was first run, so `Syntax.check_tree` never reports `type` as
+missing. A reminder of why its findings are advice, not errors.
+
+## `moose-opt --check-input` is the gate before every solve
+
+`--check-input` builds the whole problem and stops before solving. `workflow.submit` runs
+it on the prepared run folder; a refusal raises `InputRejected` with MOOSE's message (stack
+trace cut off) and removes the run folder. `moosebridge check <study>` does the same
+without solving; `moosebridge run --no-check` skips it. It is what catches a wrong object
+type in verbatim `blocks` — valid HIT, round-trips perfectly, cannot run.
+
+## Fluid flow works through `blocks`, with no plugin
+
+The `channel_flow` template solves steady incompressible flow with one block,
+`[Physics/NavierStokes/Flow/<name>]`, plus an `ADGenericFunctorMaterial` under
+`[FunctorMaterials]` for `rho` and `mu`. The action creates `vel_x`, `vel_y` and `pressure`
+itself (finite volume), so postprocessors on them use `ElementExtremeValue`, not the nodal
+one. Converges in 4 nonlinear iterations; `vel_x_max = 1.4573` for a 5 x 1 channel at
+Reynolds 100. Boundaries are named in the action (`inlet_boundaries`, `wall_boundaries`,
+`outlet_boundaries`), not in the study's `bcs` list.
+
+## Transient conduction needs a density material as well
+
+`HeatConductionTimeDerivative` reads `specific_heat` and `density` material properties.
+`HeatConductionMaterial` supplies the first but not the second, so the `transient_heat`
+template adds a `GenericConstantMaterial` with `prop_names = density`.
+
+## Finite-strain thermal expansion works
+
+`strain = FINITE` with `ComputeFiniteStrainElasticStress` and the same
+`ComputeThermalExpansionEigenstrain` converges on example 03 in three nonlinear iterations
+(`disp_x_max = 1.2099e-3`, against `1.2085e-3` for SMALL). `thermo_mechanical` refused it
+until it had been measured; it is now allowed.
+
+## Phase 5, engine stage: complete
+
+`study.json` accepts verbatim `blocks`; `core/syntax.py` reads MOOSE's own syntax;
+`moose-opt --check-input` gates every solve; `core/templates.py` ships five solved
+templates (`moosebridge templates`, `moosebridge new <template> <name>`). 450 unit and 46
+`docker`-marked tests pass. The dock half of Phase 5 builds on this.
+
+## The dock is built from the plugins, and has an Advanced tab
+
+Six tabs: Mesh & Physics, Materials, BCs, Solver, Advanced, Run. The physics selector lists
+every plugin (`heat_transfer`, `solid_mechanics`, `thermo_mechanical`) plus "None — Advanced
+tab only". The Physics and Materials fields are whatever the chosen plugin's `form()`
+returns. The BCs tab has a Variable selector (editable) and a Kind selector (Dirichlet /
+Neumann); its table has six columns: name, variable, kind, boundary, value, units.
+
+The Advanced tab searches MOOSE's syntax, builds a parameter form for the picked object,
+and adds it to the study's `blocks`. "Check input with MOOSE" runs `--check-input` without
+solving. "Load template" loads a blocks-only template (`transient_heat`, `channel_flow`).
+Verified offscreen under `./salome shell` on 2026-11-15: a transient heat study assembled
+block by block was accepted by MOOSE, refused when a type was misspelled, and solved.
+Not yet clicked through in the real desktop.
+
+## The first syntax search in the dock takes about 30 seconds
+
+`core/syntax.load` fetches MOOSE's syntax from the container the first time it is needed on
+a host and caches it under `/mnt/d/studies/.moosebridge/`. In the dock that first fetch
+happens on the first Advanced-tab search and blocks the panel while it runs. To avoid it,
+run `python3 -m moosebridge syntax fetch` once beforehand. Deleting the cache only costs
+another fetch.
+
+## Hiding every grouped parameter hid `solve_type`
+
+MOOSE files parameters under groups. Leaving all grouped ones out of the short form removed
+`solve_type` from `[Executioner]` — its group is "Nonlinear Solver". Only groups whose name
+contains "advanced", "tag" or "restart" are hidden now (`advanced._RARELY_SET`); "show
+every parameter" reveals the rest.
+
+## Searching "Variables" must offer `Variables/*`
+
+A block that takes named children is usually wanted for one of them, and `[Variables/<x>]`
+needs no `type`, so it matched no object-type hit. `Syntax.search` therefore adds a
+`<Block>/*` result whenever a matching block accepts named children.
+
+## Phase 5 is complete
+
+Engine and dock. Any MOOSE block can be written into a study and run, from the CLI or the
+dock's Advanced tab; heat, structural and thermo-mechanical are guided; a new plugin needs
+no UI code (asserted by test). 504 unit and 46 `docker`-marked tests pass. Still open: the
+GUI click-through in the real desktop, MultiApps (D16), and the audit items listed in
+`docs/audit-2026-11-15.md` section 0.
+
 ## Verified smoke test
 
 `tests/examples/01_plate_conduction/plate.i` is a framework-only steady diffusion case

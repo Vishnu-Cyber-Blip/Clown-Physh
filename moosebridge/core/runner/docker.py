@@ -50,6 +50,14 @@ class _Job:
     cancelled: bool = False
 
 
+@dataclass
+class InputCheck:
+    """Outcome of ``moose-opt --check-input``."""
+
+    ok: bool
+    output: str = ""
+
+
 def container_name_for(run_dir: Path) -> str:
     """A unique, docker-legal container name for one run: ``moosebridge-<study>-<ts>``.
 
@@ -226,7 +234,17 @@ class DockerRunner(Runner):
     ) -> str:
         # Built before anything is created, so a bad `ncpus` leaves nothing half-made.
         command = moose_command(executable=self.executable, ncpus=ncpus)
+        run_dir = self.prepare(input_file, run_dir, mesh_file)
+        return self._launch(run_dir, command)
 
+    def prepare(
+        self, input_file: Path, run_dir: Path, mesh_file: Optional[Path] = None
+    ) -> Path:
+        """Put the input (and mesh) into *run_dir* without starting anything.
+
+        Separate from :meth:`submit` so MOOSE's own input check can run against exactly
+        the files the solve will use, before the solve is started. Safe to call twice.
+        """
         input_file = Path(input_file)
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -252,7 +270,38 @@ class DockerRunner(Runner):
             if mesh_file.resolve() != target.resolve():
                 shutil.copyfile(mesh_file, target)
 
-        return self._launch(run_dir, command)
+        return run_dir
+
+    def check_input(self, run_dir: Path, timeout: float = 600.0) -> "InputCheck":
+        """Ask MOOSE itself whether the prepared input is acceptable, without solving.
+
+        ``moose-opt --check-input`` builds the whole problem — every object, every
+        parameter, every coupling — and stops before the first solve. It is the authority
+        the bridge's own checks can only approximate: `core/syntax.py` advises, this
+        decides (decision D14). It matters most for verbatim ``blocks``, where the bridge
+        has no plugin that understands what was written.
+        """
+        run_dir = Path(run_dir)
+        _platform.assert_runnable_study_path(run_dir, self.studies_root)
+        _platform.assert_solver_available(self.image)
+        argv = container_argv(
+            command=f"source /environment && {self.executable} -i {RUN_INPUT_NAME} --check-input",
+            work_dir=run_dir,
+            studies_root=self.studies_root,
+            image=self.image,
+        )
+        try:
+            completed = subprocess.run(
+                argv, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise DockerRunnerError(
+                f"MOOSE's input check did not finish within {timeout:g} s"
+            ) from exc
+        except OSError as exc:
+            raise DockerRunnerError(f"could not start docker for the input check: {exc}") from exc
+        output = (completed.stdout or "") + (completed.stderr or "")
+        return InputCheck(ok=completed.returncode == 0, output=output)
 
     def _launch(self, run_dir: Path, command: str) -> str:
         """Start *command* in a named container, logging to ``moose.log``.

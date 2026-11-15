@@ -1,0 +1,69 @@
+{
+  "name": "transient_heat",
+  "units": "SI",
+  "mesh": {
+    "type": "generated",
+    "dim": 2,
+    "nx": 20,
+    "ny": 20,
+    "xmax": 0.1,
+    "ymax": 0.1
+  },
+  "physics": [],
+  "blocks": {
+    "Variables": {
+      "T": { "initial_condition": 300.0 }
+    },
+    "Kernels": {
+      "conduction": { "type": "HeatConduction", "variable": "T" },
+      "storage": { "type": "HeatConductionTimeDerivative", "variable": "T" }
+    },
+    "Materials": {
+      "steel": {
+        "type": "HeatConductionMaterial",
+        "thermal_conductivity": 45.0,
+        "specific_heat": 460.0
+      },
+      "steel_density": {
+        "type": "GenericConstantMaterial",
+        "prop_names": "density",
+        "prop_values": 7850.0
+      }
+    }
+  },
+  "bcs": [
+    {
+      "name": "hot",
+      "type": "dirichlet",
+      "variable": "T",
+      "boundary": "left",
+      "value": 500.0,
+      "units": "K"
+    },
+    {
+      "name": "cold",
+      "type": "dirichlet",
+      "variable": "T",
+      "boundary": "right",
+      "value": 300.0,
+      "units": "K"
+    }
+  ],
+  "executioner": {
+    "type": "Transient",
+    "solve_type": "NEWTON",
+    "petsc_options_iname": ["-pc_type"],
+    "petsc_options_value": ["lu"],
+    "dt": 10.0,
+    "end_time": 200.0
+  },
+  "postprocessors": [
+    { "name": "T_max", "type": "NodalExtremeValue", "variable": "T", "value_type": "max" },
+    { "name": "T_min", "type": "NodalExtremeValue", "variable": "T", "value_type": "min" },
+    { "name": "T_avg", "type": "ElementAverageValue", "variable": "T" }
+  ],
+  "outputs": {
+    "exodus": true,
+    "csv": true
+  }
+}

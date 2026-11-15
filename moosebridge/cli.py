@@ -27,6 +27,7 @@ from .core.results.exodus import ResultsError
 from .core.runner.base import JobState
 from .core.runner.docker import DockerRunnerError
 from .core.study import Study, StudyError
+from .core.syntax import SyntaxUnavailable
 from .core.workflow import WorkflowError
 
 #: Re-exported so the names stay where callers and tests expect them.
@@ -71,12 +72,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         studies_root=studies_root,
         ncpus=args.ncpus,
         verify_input=not args.no_verify,
+        check_input=not args.no_check,
     )
     if submitted.study_dir != workflow.study_dir_of(Path(args.study)).resolve():
         print(f"staged study into {submitted.study_dir}")
     print(f"generated {submitted.input_file.relative_to(submitted.study_dir)}")
     if not args.no_verify:
         print("round-trip verified against the pinned pyhit")
+    if not args.no_check:
+        print("input accepted by MOOSE (--check-input)")
     print(f"solving in {submitted.run_dir.name} (job {submitted.job_id})")
 
     status = _follow(submitted, quiet=args.quiet)
@@ -141,6 +145,134 @@ def cmd_mesh(args: argparse.Namespace) -> int:
     for role in ("blocks", "sidesets", "nodesets"):
         listed = ", ".join(n for n in names[role] if n) or "<none>"
         print(f"  {role:9} {listed}")
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Everything short of solving: generate, advise, verify, and MOOSE's own input check."""
+    studies_root = Path(args.studies_root) if args.studies_root else platform.studies_root()
+    study_dir = workflow.study_dir_of(Path(args.study)).resolve()
+
+    for line in _advisories(study_dir, studies_root):
+        print(f"advice: {line}")
+
+    input_file = workflow.check(study_dir, studies_root, verify_input=not args.no_verify)
+    print(f"generated {input_file}")
+    print("input accepted by MOOSE (--check-input)")
+    return 0
+
+
+def _advisories(study_dir: Path, studies_root: Path) -> list:
+    """Plugin warnings plus syntax advisories. Advice only — never a reason to stop.
+
+    The syntax half is skipped when the dump has not been fetched yet: fetching takes half
+    a minute, and making a quick check wait for it would be a poor trade. MOOSE's own check
+    still runs either way.
+    """
+    from .core import physics, syntax
+
+    workflow.prepare_mesh(study_dir)
+    study = Study.load(study_dir)
+    plugins = physics.plugins_for(study.physics)
+    found = [warning for plugin in plugins for warning in plugin.warnings(study)]
+    try:
+        loaded = syntax.load(studies_root, fetch_if_missing=False)
+    except syntax.SyntaxUnavailable:
+        return found
+    return found + loaded.check_tree(hit_writer.build(study, plugins))
+
+
+def cmd_syntax(args: argparse.Namespace) -> int:
+    """Look things up in MOOSE's own description of its input syntax."""
+    from .core import syntax
+
+    studies_root = Path(args.studies_root) if args.studies_root else platform.studies_root()
+
+    if args.action == "fetch":
+        path = syntax.fetch(studies_root)
+        loaded = syntax.read(path)
+        print(f"fetched MOOSE's syntax into {path} ({len(loaded.top_blocks())} top-level blocks)")
+        return 0
+
+    loaded = syntax.load(studies_root)
+
+    if args.action == "search":
+        if not args.terms:
+            raise CliError("`syntax search` needs something to search for")
+        hits = loaded.search(" ".join(args.terms), limit=args.limit)
+        if not hits:
+            print("nothing found")
+            return 1
+        for hit in hits:
+            print(hit.label)
+            if hit.description:
+                print(f"    {hit.description}")
+        return 0
+
+    # show <Block/Path> [Type]
+    if not args.terms:
+        print("top-level blocks:")
+        for name in loaded.top_blocks():
+            print(f"  {name}")
+        return 0
+
+    path = [part for part in args.terms[0].split("/") if part]
+    type_name = args.terms[1] if len(args.terms) > 1 else None
+    if loaded.node(path) is None:
+        raise CliError(f"MOOSE has no block [{'/'.join(path)}]. Try `moosebridge syntax search`.")
+    types = loaded.object_types(path)
+    if type_name and type_name not in types:
+        raise CliError(
+            f"[{'/'.join(path)}] offers no type '{type_name}'. "
+            f"Try `moosebridge syntax search {type_name}`."
+        )
+
+    print(f"[{'/'.join(path)}]" + (f"  type = {type_name}" if type_name else ""))
+    if type_name:
+        description = loaded.type_description(path, type_name)
+        if description:
+            print(f"  {description}")
+    children = loaded.fixed_children(path)
+    if children:
+        print(f"  sub-blocks: {', '.join(children)}")
+    if loaded.accepts_named_children(path):
+        print("  takes named sub-blocks: [<name>]")
+    if types and not type_name:
+        print(f"  {len(types)} object types, e.g.: {', '.join(types[:12])}"
+              + (" ..." if len(types) > 12 else ""))
+
+    params = loaded.parameters(path, type_name)
+    if params:
+        print("  parameters:")
+    for param in params.values():
+        if param.name == "type" or (param.group and not args.all and not param.required):
+            continue  # grouped (advanced) parameters are hidden unless --all
+        marker = "*" if param.required else " "
+        default = f" [{param.default}]" if param.default is not None else ""
+        options = f"  one of: {' '.join(param.options)}" if param.options else ""
+        print(f"   {marker} {param.name} ({param.kind}){default}{options}")
+        if param.description:
+            print(f"       {param.description}")
+    if params:
+        print("  (* = required" + ("" if args.all else "; --all shows advanced parameters") + ")")
+    return 0
+
+
+def cmd_templates(args: argparse.Namespace) -> int:
+    from .core import templates
+
+    for template in templates.list_templates():
+        print(f"{template.name:24} {template.summary}")
+    return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    from .core import templates
+
+    studies_root = Path(args.studies_root) if args.studies_root else platform.studies_root()
+    target = templates.instantiate(args.template, args.name, studies_root)
+    print(f"created {target} from template '{args.template}'")
+    print(f"next: python3 -m moosebridge run {target}")
     return 0
 
 
@@ -227,7 +359,37 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="generate and verify, do not solve")
     run.add_argument("--no-verify", action="store_true", help="skip the pyhit round-trip")
     run.add_argument("--quiet", action="store_true", help="do not echo the MOOSE log")
+    run.add_argument(
+        "--no-check", action="store_true", help="skip MOOSE's own input check before solving"
+    )
     run.set_defaults(func=cmd_run)
+
+    check = subs.add_parser(
+        "check", help="generate, verify and run MOOSE's input check, without solving"
+    )
+    check.add_argument("study", help="study folder, or a path to study.json")
+    check.add_argument("--studies-root", help=f"override ${platform.STUDIES_ROOT_ENV}")
+    check.add_argument("--no-verify", action="store_true", help="skip the pyhit round-trip")
+    check.set_defaults(func=cmd_check)
+
+    syn = subs.add_parser(
+        "syntax", help="look up blocks, objects and parameters in MOOSE's own syntax"
+    )
+    syn.add_argument("action", choices=["fetch", "search", "show"])
+    syn.add_argument("terms", nargs="*", help="search text, or <Block/Path> [Type] for show")
+    syn.add_argument("--limit", type=_positive_int, default=30, help="most results to list")
+    syn.add_argument("--all", action="store_true", help="show advanced parameters too")
+    syn.add_argument("--studies-root", help=f"override ${platform.STUDIES_ROOT_ENV}")
+    syn.set_defaults(func=cmd_syntax)
+
+    tpl = subs.add_parser("templates", help="list the ready-made studies")
+    tpl.set_defaults(func=cmd_templates)
+
+    new = subs.add_parser("new", help="create a study from a template")
+    new.add_argument("template", help="a name from `moosebridge templates`")
+    new.add_argument("name", help="name of the new study (its folder under the studies root)")
+    new.add_argument("--studies-root", help=f"override ${platform.STUDIES_ROOT_ENV}")
+    new.set_defaults(func=cmd_new)
 
     mesh = subs.add_parser(
         "mesh", help="convert the study's mesh and list the group names it offers"
@@ -252,6 +414,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         platform.PlatformError,
         DockerRunnerError,
         ResultsError,
+        SyntaxUnavailable,
     ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -47,12 +47,27 @@ import pyhit  # noqa: E402
 RESULT = "{result_name}"
 
 
+def normalise(text):
+    out = []
+    for token in text.split():
+        try:
+            out.append(str(int(token)))
+            continue
+        except ValueError:
+            pass
+        try:
+            out.append(repr(float(token)))
+        except ValueError:
+            out.append(token)
+    return " ".join(out)
+
+
 def canonical(value):
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, float):
-        return repr(value)
-    return str(value)
+        return normalise(repr(value))
+    return normalise(str(value))
 
 
 def node(n):
@@ -120,10 +135,32 @@ def _canonical(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (list, tuple)):
-        return " ".join(_canonical(item) for item in value)
+        return _normalise(" ".join(_canonical(item) for item in value))
     if isinstance(value, float):
-        return repr(value)
-    return str(value)
+        return _normalise(repr(value))
+    return _normalise(str(value))
+
+
+def _normalise(text: str) -> str:
+    """Spell every number in *text* one way, token by token.
+
+    The parser turns numeric-looking text into numbers, so the string ``"1e-8"`` in
+    study.json came back as the float ``1e-08`` and the comparison called a correct file a
+    mismatch (audit R6). Both sides now pass through this — the in-container script has an
+    identical copy — so only a real difference in value survives.
+    """
+    out = []
+    for token in text.split():
+        try:
+            out.append(str(int(token)))
+            continue
+        except ValueError:
+            pass
+        try:
+            out.append(repr(float(token)))
+        except ValueError:
+            out.append(token)
+    return " ".join(out)
 
 
 def roundtrip(

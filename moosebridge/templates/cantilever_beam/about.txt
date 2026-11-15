@@ -1,0 +1,5 @@
+Static stress in a 3D cantilever beam (solid_mechanics plugin).
+
+A 1.0 x 0.1 x 0.1 m steel beam clamped at the left end with a 1 MPa downward traction
+on the right end. Small-strain linear elasticity.
+Expected: tip_disp_y = -1.7116e-3 m, vonmises_max = 3.9959e7 Pa.

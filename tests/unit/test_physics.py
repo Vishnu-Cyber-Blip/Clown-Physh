@@ -393,9 +393,16 @@ class TestThermoMechanical:
         problems = self._plugin(bar_study).validate(bar_study)
         assert any("thermal_expansion_coefficient < 0" in p for p in problems)
 
-    def test_finite_strain_is_refused_as_unverified(self, bar_study):
-        problems = self._plugin(bar_study, strain="FINITE").validate(bar_study)
-        assert any("only been verified with SMALL" in p for p in problems)
+    def test_finite_strain_is_accepted_and_pairs_the_right_stress_material(self, bar_study):
+        """Refused at first as unmeasured; then run in the pinned container and found to
+        converge, so it is allowed. The eigenstrain wiring is the same in both cases."""
+        plugin = self._plugin(bar_study, strain="FINITE")
+        assert plugin.validate(bar_study) == []
+        hit = plugin.to_hit(bar_study)
+        assert hit["Materials"]["steel_stress"]["type"] == "ComputeFiniteStrainElasticStress"
+        action = hit["Physics"]["SolidMechanics"]["QuasiStatic"]["all"]
+        assert action["strain"] == "FINITE"
+        assert action["eigenstrain_names"] == ["thermal_eigenstrain"]
 
     def test_the_heat_half_still_validates(self, bar_study):
         bar_study.bcs = [bc for bc in bar_study.bcs if bc["variable"] != "T"]

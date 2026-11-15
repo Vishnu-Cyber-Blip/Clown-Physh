@@ -32,14 +32,20 @@ TEMPLATE_DIR = Path(__file__).with_name("templates")
 BLOCK_ORDER = (
     "GlobalParams",
     "Mesh",
+    "Problem",
     "Variables",
     "AuxVariables",
+    "Functions",
     "ICs",
     "Kernels",
     "AuxKernels",
+    "FVKernels",
     "Physics",
     "Materials",
+    "FunctorMaterials",
     "BCs",
+    "FVBCs",
+    "Preconditioning",
     "Executioner",
     "Postprocessors",
     "Outputs",
@@ -191,6 +197,12 @@ def _check_bc_variables(study: Study, plugins: Iterable[Any]) -> None:
     input, and failed only in the solver (audit R7). With coupled physics there are
     several variables in play and the mistake is easier to make.
     """
+    # Not checkable once verbatim blocks are in play: a MOOSE action there (a Physics
+    # block, say) creates variables this code cannot see, so refusing would be a false
+    # alarm. MOOSE's own input check, run before every solve, covers that case.
+    if study.blocks:
+        return
+
     known: List[str] = []
     for plugin in plugins:
         for name in plugin.fields(study):
@@ -259,6 +271,12 @@ def build(study: Study, plugins: Iterable[Any]) -> HitBlock:
     )
     if study.outputs:
         merge_mappings(tree, {"Outputs": dict(study.outputs)}, "outputs")
+
+    # Verbatim blocks last (decision D14). `merge_mappings` adds to what is there and
+    # refuses to change it, so `blocks` can extend a plugin's [Kernels] or [Materials] but
+    # cannot silently redefine a parameter the plugin set.
+    if study.blocks:
+        merge_mappings(tree, study.blocks, "blocks")
 
     root = HitBlock("")
     for name in _ordered(tree):

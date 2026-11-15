@@ -11,7 +11,46 @@ name, which in turn becomes a MOOSE ``block`` or ``boundary`` name.
 from __future__ import annotations
 
 import abc
+from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+
+@dataclass(frozen=True)
+class FormField:
+    """One input a physics needs from the user, described as plain data (decision D15).
+
+    A plugin returns a list of these from :meth:`PhysicsPlugin.form`, and the dock builds
+    its Physics and Materials tabs from the list. That is what makes a new physics
+    addable without touching UI code (CLAUDE.md section 6, Phase 5): the plugin says what
+    it needs, and nothing in ``salome_plugin`` has to know the physics exists.
+
+    ``target`` says where the value is stored in study.json: ``"physics"`` puts it in the
+    plugin's own settings, ``"material"`` puts it on the material as ``{value, units}``,
+    so units stay explicit in the file (section 7).
+    """
+
+    key: str
+    label: str
+    kind: str = "real"  # real | int | text | choice
+    default: Any = None
+    units: str = ""
+    target: str = "physics"  # physics | material
+    choices: Tuple[str, ...] = ()
+    tooltip: str = ""
+
+    def cast(self, value: Any) -> Any:
+        """*value* as the type this field stores; ValueError names the field on failure."""
+        try:
+            if self.kind == "real":
+                return float(value)
+            if self.kind == "int":
+                return int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"'{self.label}' must be a number, got {value!r}") from None
+        text = str(value).strip()
+        if self.kind == "choice" and self.choices and text not in self.choices:
+            raise ValueError(f"'{self.label}' must be one of {', '.join(self.choices)}")
+        return text
 
 
 class PhysicsPlugin(abc.ABC):
@@ -19,6 +58,28 @@ class PhysicsPlugin(abc.ABC):
 
     #: Short identifier used in study.json, e.g. "heat_transfer".
     name: str = ""
+
+    #: What the dock's physics selector shows. Falls back to ``name``.
+    label: str = ""
+
+    # -- describing itself to a user interface (decision D15) ---------------------------
+
+    @classmethod
+    def form(cls) -> List["FormField"]:
+        """The inputs this physics needs, for a user interface to render. Default: none."""
+        return []
+
+    def variables_for(self, dim: int) -> List[str]:
+        """Solution variables in a *dim*-dimensional study — what a BC may act on."""
+        return self.fields()
+
+    def bc_units(self, variable: str, kind: str) -> str:
+        """SI units of a boundary value on *variable* (``kind`` is dirichlet/neumann)."""
+        return ""
+
+    def default_postprocessors(self, dim: int) -> List[Dict[str, Any]]:
+        """Postprocessors worth having by default, in study.json's verbatim form."""
+        return []
 
     def __init__(self, settings: Optional[Mapping[str, Any]] = None) -> None:
         #: The study.json ``physics`` entry this instance was built from, minus "type".
