@@ -347,3 +347,51 @@ Two consequences worth stating:
 
 `tests/examples/05_plate_from_dock/study.json` is the dock's own output, recorded, with a
 test asserting the builder still produces it — the one thing pinning what the GUI writes.
+
+## D13 — Phase 4 couples physics in a single input, through a composite plugin
+
+**Date:** 2026-11-15 · **Status:** accepted
+
+`CLAUDE.md` §6 names Phase 4 "Coupled physics (thermo-mechanical, MultiApps)". There are two
+ways to couple conduction to elasticity in MOOSE, and only one is built.
+
+**Built: one input, both physics.** Temperature and displacement are variables of the same
+nonlinear system, linked by a thermal-expansion eigenstrain. This fits the pipeline that
+already exists without touching it — one `case.i` is generated, round-trip verified against
+the pinned `pyhit`, copied into `runs/<ts>/` and solved. Chosen with the user for that
+reason: nothing about staging (D6), verification (D2) or the runner changes, so nothing
+that already works is put at risk.
+
+**Deferred: MultiApps.** A thermal sub-app feeding a mechanical main app needs a *second*
+input file, and every stage would have to learn about it: `hit_writer` to emit two trees,
+`verify` to round-trip both, `runner/docker.py` to copy both into the run directory, and
+`results` to tell their outputs apart. It buys nothing for a one-way steady coupling. It
+becomes worth it for physics with very different time scales — which needs transient
+support first.
+
+**The plugin is a composite, not a third implementation.** `physics/thermo_mechanical.py`
+builds a `HeatTransfer` and a `SolidMechanics` from its own settings and merges what they
+emit with the existing `hit_writer.merge_mappings`, adding only the coupling. Validation
+and warnings are the two plugins' own, run in turn. So a fix to either physics reaches the
+coupled case without being made twice, and a third copy of "what a conduction input looks
+like" never exists to drift.
+
+The cost is one small hook in `SolidMechanics.to_hit`: it reads optional
+`eigenstrain_names` and `temperature` settings. They are opt-in, and a test asserts example
+02's input is unchanged without them.
+
+**Three things were measured in the pinned container rather than recalled**, and
+`docs/quick-facts.md` records them. Two fail quietly:
+
+1. Without `eigenstrain_names` on the `QuasiStatic` action, the eigenstrain material is
+   **ignored with no message**. The solve converges; every displacement is zero.
+2. Without `temperature = T` on the action, MOOSE warns `Missing coupled variables {T}`
+   and the Newton solve stops with `DIVERGED_LINE_SEARCH`.
+3. `automatic_eigenstrain_names = true` in place of the explicit list diverged even with
+   `temperature` set, so the explicit list is what is emitted.
+
+Because of (1), example 03's regression pin includes `disp_x_max`: a lost coupling shows up
+there as exactly `0` while every other check stays green.
+
+**Scope.** Steady, small strain, one material. `FINITE` strain is refused by the composite
+as unverified. The dock is still heat-only; example 03 runs from the CLI.

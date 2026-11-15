@@ -263,6 +263,177 @@ class TestSolidMechanicsHit:
         assert hit["GlobalParams"]["displacements"] == expected
 
 
+class TestFieldsFollowTheStudy:
+    def test_solid_mechanics_fields_use_the_study_dimension(self, beam_study):
+        """A 2D study has two displacements; fields() used to answer three regardless."""
+        plugin = SolidMechanics(beam_study.physics[0])
+        assert plugin.fields(beam_study) == ["disp_x", "disp_y", "disp_z"]
+        beam_study.mesh["dim"] = 2
+        assert plugin.fields(beam_study) == ["disp_x", "disp_y"]
+
+    def test_heat_transfer_fields_ignore_the_study(self, plate_study):
+        assert HeatTransfer(plate_study.physics[0]).fields(plate_study) == ["T"]
+
+
+@pytest.fixture
+def bar_study():
+    """Example 03: the coupled thermo-mechanical bar."""
+    from pathlib import Path
+
+    from moosebridge.core.study import Study
+
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    return Study.load(examples / "03_thermal_expansion_bar")
+
+
+class TestThermoMechanical:
+    """Phase 4: conduction and elasticity in one input, linked by thermal expansion.
+
+    Every part of the coupling asserted here was measured in the pinned container on
+    2026-11-15, because two of the three fail quietly when missing — see the module
+    docstring of core/physics/thermo_mechanical.py.
+    """
+
+    def _plugin(self, study, **overrides):
+        from moosebridge.core.physics.thermo_mechanical import ThermoMechanical
+
+        return ThermoMechanical(dict(study.physics[0], **overrides))
+
+    def test_it_is_discovered(self):
+        assert "thermo_mechanical" in [cls.name for cls in physics.iter_plugin_classes()]
+
+    def test_the_example_is_valid(self, bar_study):
+        assert self._plugin(bar_study).validate(bar_study) == []
+
+    def test_fields_are_temperature_plus_displacements(self, bar_study):
+        assert self._plugin(bar_study).fields(bar_study) == ["T", "disp_x", "disp_y", "disp_z"]
+
+    def test_both_physics_are_emitted(self, bar_study):
+        hit = self._plugin(bar_study).to_hit(bar_study)
+        assert hit["Kernels"]["heat_conduction"]["type"] == "HeatConduction"
+        assert hit["Variables"] == {"T": {"initial_condition": 300.0}}
+        assert hit["GlobalParams"]["displacements"] == ["disp_x", "disp_y", "disp_z"]
+        materials = hit["Materials"]
+        assert materials["steel"]["type"] == "HeatConductionMaterial"
+        assert materials["steel_elasticity"]["type"] == "ComputeIsotropicElasticityTensor"
+        assert materials["steel_stress"]["type"] == "ComputeLinearElasticStress"
+
+    def test_the_eigenstrain_material_is_emitted(self, bar_study):
+        expansion = self._plugin(bar_study).to_hit(bar_study)["Materials"][
+            "steel_thermal_expansion"
+        ]
+        assert expansion == {
+            "type": "ComputeThermalExpansionEigenstrain",
+            "temperature": "T",
+            "thermal_expansion_coeff": 1.2e-05,
+            "stress_free_temperature": 300.0,
+            "eigenstrain_name": "thermal_eigenstrain",
+        }
+
+    def test_the_action_names_the_eigenstrain(self, bar_study):
+        """Without `eigenstrain_names` the eigenstrain material is ignored in silence:
+        the solve converges and every displacement is zero."""
+        action = self._plugin(bar_study).to_hit(bar_study)["Physics"]["SolidMechanics"][
+            "QuasiStatic"
+        ]["all"]
+        assert action["eigenstrain_names"] == ["thermal_eigenstrain"]
+
+    def test_the_action_is_coupled_to_temperature(self, bar_study):
+        """Without `temperature` MOOSE warns "Missing coupled variables {T}" and the
+        Newton solve diverges in line search."""
+        action = self._plugin(bar_study).to_hit(bar_study)["Physics"]["SolidMechanics"][
+            "QuasiStatic"
+        ]["all"]
+        assert action["temperature"] == "T"
+
+    def test_a_renamed_temperature_variable_is_used_on_both_sides(self, bar_study):
+        for bc in bar_study.bcs:
+            if bc["variable"] == "T":
+                bc["variable"] = "temp"
+        plugin = self._plugin(bar_study, variable="temp")
+        hit = plugin.to_hit(bar_study)
+        assert hit["Materials"]["steel_thermal_expansion"]["temperature"] == "temp"
+        assert hit["Physics"]["SolidMechanics"]["QuasiStatic"]["all"]["temperature"] == "temp"
+        assert plugin.validate(bar_study) == []
+
+    def test_plain_solid_mechanics_gets_no_coupling_keys(self, beam_study):
+        """The hooks are opt-in; example 02's input must not change."""
+        action = SolidMechanics(beam_study.physics[0]).to_hit(beam_study)["Physics"][
+            "SolidMechanics"
+        ]["QuasiStatic"]["all"]
+        assert "eigenstrain_names" not in action
+        assert "temperature" not in action
+
+    def test_a_block_restricted_material_restricts_the_expansion_too(self, bar_study):
+        bar_study.materials[0]["block"] = "0"
+        hit = self._plugin(bar_study).to_hit(bar_study)
+        assert hit["Materials"]["steel_thermal_expansion"]["block"] == "0"
+
+    # -- validation -------------------------------------------------------------------
+
+    def test_a_missing_stress_free_temperature_is_refused(self, bar_study):
+        settings = dict(bar_study.physics[0])
+        del settings["stress_free_temperature"]
+        from moosebridge.core.physics.thermo_mechanical import ThermoMechanical
+
+        problems = ThermoMechanical(settings).validate(bar_study)
+        assert any("stress_free_temperature" in p for p in problems)
+
+    def test_a_non_numeric_stress_free_temperature_is_refused(self, bar_study):
+        problems = self._plugin(bar_study, stress_free_temperature="warm").validate(bar_study)
+        assert any("must be a number" in p for p in problems)
+
+    def test_a_missing_expansion_coefficient_is_refused(self, bar_study):
+        del bar_study.materials[0]["thermal_expansion_coefficient"]
+        problems = self._plugin(bar_study).validate(bar_study)
+        assert any("thermal_expansion_coefficient" in p for p in problems)
+
+    def test_a_negative_expansion_coefficient_is_refused(self, bar_study):
+        bar_study.materials[0]["thermal_expansion_coefficient"]["value"] = -1e-5
+        problems = self._plugin(bar_study).validate(bar_study)
+        assert any("thermal_expansion_coefficient < 0" in p for p in problems)
+
+    def test_finite_strain_is_refused_as_unverified(self, bar_study):
+        problems = self._plugin(bar_study, strain="FINITE").validate(bar_study)
+        assert any("only been verified with SMALL" in p for p in problems)
+
+    def test_the_heat_half_still_validates(self, bar_study):
+        bar_study.bcs = [bc for bc in bar_study.bcs if bc["variable"] != "T"]
+        problems = self._plugin(bar_study).validate(bar_study)
+        assert any("no boundary condition acts on 'T'" in p for p in problems)
+
+    def test_the_mechanics_half_still_validates(self, bar_study):
+        bar_study.bcs = [bc for bc in bar_study.bcs if bc["name"] != "fix_z"]
+        problems = self._plugin(bar_study).validate(bar_study)
+        assert any("disp_z" in p and "singular" in p for p in problems)
+
+    def test_a_shared_problem_is_reported_once(self, bar_study):
+        """Both halves check the executioner; the user should see one line, not two
+        near-identical ones — each half's message names its own physics, so both stay,
+        but an identical line must never repeat."""
+        bar_study.executioner["type"] = "Transient"
+        problems = self._plugin(bar_study).validate(bar_study)
+        assert len(problems) == len(set(problems))
+        assert any("Steady" in p for p in problems)
+
+    def test_the_one_bc_warning_passes_through(self, bar_study):
+        """The trap that produced three uniform-temperature GUI studies applies here too."""
+        bar_study.bcs = [bc for bc in bar_study.bcs if bc["name"] != "cold"]
+        plugin = self._plugin(bar_study)
+        assert plugin.validate(bar_study) == []
+        assert any("only one boundary condition" in w for w in plugin.warnings(bar_study))
+
+    def test_the_whole_input_builds(self, bar_study):
+        from moosebridge.core.inputgen import hit_writer
+
+        root = hit_writer.build(bar_study, physics.plugins_for(bar_study.physics))
+        assert [child.name for child in root.children] == [
+            "GlobalParams", "Mesh", "Variables", "Kernels", "Physics", "Materials",
+            "BCs", "Executioner", "Postprocessors", "Outputs",
+        ]
+        assert len(root.child("BCs").children) == 5
+
+
 class TestSolidMechanicsValidation:
     def test_the_example_is_valid(self, beam_study):
         assert SolidMechanics(beam_study.physics[0]).validate(beam_study) == []

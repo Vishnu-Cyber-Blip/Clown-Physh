@@ -39,8 +39,13 @@ class PhysicsPlugin(abc.ABC):
         return None
 
     @abc.abstractmethod
-    def fields(self) -> List[str]:
-        """Solution variable names this physics introduces (e.g. ``["T"]``)."""
+    def fields(self, study: Any = None) -> List[str]:
+        """Solution variable names this physics introduces (e.g. ``["T"]``).
+
+        *study* is passed when the answer depends on it — solid mechanics has one
+        displacement per spatial dimension. The HIT writer uses the union over all plugins
+        to check that every boundary condition acts on a variable that actually exists.
+        """
 
     @abc.abstractmethod
     def required_groups(self) -> Sequence[str]:

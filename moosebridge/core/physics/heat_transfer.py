@@ -35,7 +35,7 @@ class HeatTransfer(PhysicsPlugin):
     def variable(self) -> str:
         return str(self.settings.get("variable", self.DEFAULT_VARIABLE))
 
-    def fields(self) -> List[str]:
+    def fields(self, study: Any = None) -> List[str]:
         return [self.variable]
 
     def required_groups(self) -> Sequence[str]:

@@ -45,8 +45,15 @@ class SolidMechanics(PhysicsPlugin):
     def displacements(self, dim: int) -> List[str]:
         return list(_DISPLACEMENTS[:dim])
 
-    def fields(self) -> List[str]:
-        """Solution variables. Dimension comes from the study, so default to 3D here."""
+    def fields(self, study: Any = None) -> List[str]:
+        """Solution variables: one displacement per spatial dimension of the study.
+
+        Without a study there is no dimension to go on, so it falls back to the physics
+        entry's own ``dim`` and then to 3D. It used to do only that, which gave a 2D study
+        a ``disp_z`` it does not have (audit R8).
+        """
+        if study is not None:
+            return self.displacements(study.dim)
         return self.displacements(int(self.settings.get("dim", 3)))
 
     def required_groups(self) -> Sequence[str]:
@@ -71,6 +78,18 @@ class SolidMechanics(PhysicsPlugin):
         }
         if "block" in material:
             action_params["block"] = material["block"]
+
+        # Coupling hooks, used by thermo_mechanical. Both are needed together, and each
+        # fails in its own quiet way when missing (measured in the pinned container):
+        #   * no `eigenstrain_names`  -> the eigenstrain material is silently ignored and
+        #     the solve converges to zero displacement;
+        #   * no `temperature`        -> the Jacobian lacks the temperature coupling, MOOSE
+        #     warns "Missing coupled variables {T}" and the solve diverges in line search.
+        eigenstrains = list(self.settings.get("eigenstrain_names", ()))
+        if eigenstrains:
+            action_params["eigenstrain_names"] = eigenstrains
+        if self.settings.get("temperature"):
+            action_params["temperature"] = str(self.settings["temperature"])
 
         elasticity: Dict[str, Any] = {
             "type": "ComputeIsotropicElasticityTensor",

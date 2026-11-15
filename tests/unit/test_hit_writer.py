@@ -192,6 +192,42 @@ class TestDuplicateNamesAreRefused:
             hw.build(plate_study, physics.plugins_for(plate_study.physics))
 
 
+class TestEveryBcActsOnARealVariable:
+    """A BC on a variable no physics solves for used to belong to nobody.
+
+    Each plugin validates the BCs on its own variables only, so `Temp` for `T` was never
+    checked, was written into the input, and failed in the solver (audit R7).
+    """
+
+    def test_a_mistyped_variable_is_refused_and_the_real_ones_are_listed(self, plate_study):
+        from moosebridge.core import physics
+
+        plate_study.bcs.append(
+            {"name": "typo", "type": "dirichlet", "variable": "Temp",
+             "boundary": "top", "value": 1.0}
+        )
+        with pytest.raises(hw.InputGenError) as excinfo:
+            hw.build(plate_study, physics.plugins_for(plate_study.physics))
+        message = str(excinfo.value)
+        assert "'typo'" in message and "'Temp'" in message
+        assert "Available: T" in message
+
+    def test_a_displacement_that_does_not_exist_in_2d_is_refused(self, beam_study):
+        from moosebridge.core import physics
+
+        beam_study.mesh["dim"] = 2
+        beam_study.mesh.pop("nz"), beam_study.mesh.pop("zmax")
+        with pytest.raises(hw.InputGenError, match="disp_z"):
+            hw.build(beam_study, physics.plugins_for(beam_study.physics))
+
+    def test_a_generator_of_plugins_is_accepted(self, plate_study):
+        """build() walks the plugins twice; it must not depend on being handed a list."""
+        from moosebridge.core import physics
+
+        plugins = (p for p in physics.plugins_for(plate_study.physics))
+        assert hw.build(plate_study, plugins).child("BCs") is not None
+
+
 class TestBuild:
     def test_mesh_type_is_translated(self, plate_study):
         from moosebridge.core import physics

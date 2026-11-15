@@ -76,7 +76,7 @@ Two ways the contract could have been lost silently were found and closed: SALOM
 MED export is unreadable outside SALOME, and `meshio`'s Exodus writer emits no groups at
 all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 
-**Phase 3 — in progress.** The SALOME dock plugin: example 01 done entirely from the GUI.
+**Phase 3 — built; the GUI click-through is the one open item.** The SALOME dock plugin: example 01 done entirely from the GUI.
 
 | Component | State |
 |---|---|
@@ -89,7 +89,7 @@ all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 | `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ entry confirmed in Tools ▸ Plugins |
 | `env/session_check.sh` — post-reboot readiness, 6 checks | ✅ 6/6 |
 | Example 05 — the dock's recorded output, asserted on | ✅ solves: `T_max = 500`, `T_min = 300` |
-| 373 tests (347 unit + 26 docker integration) | ✅ passing |
+| Tests | see the Phase 4 table below for the current count |
 | Audit of 2026-11-15 — [docs/audit-2026-11-15.md](docs/audit-2026-11-15.md) | 16 of 53 findings fixed; the rest are listed there |
 | Exit criterion: example 01 set up and solved **by clicking** | ⏳ needs a human at the GUI |
 
@@ -112,6 +112,27 @@ The dock holds no logic of its own — see [docs/decisions.md](docs/decisions.md
 button is one call into `controller.py`, which imports neither SALOME nor Qt and is
 unit-tested like any other module. That keeps the part no test can reach down to the wiring
 between a widget and a method.
+
+**Phase 4 — complete for single-input coupling.** Exit criterion per §6 ("example 03 runs
+and results open in ParaVis"): the run is verified; opening it in ParaVis is a manual step.
+
+| Component | State |
+|---|---|
+| `core/physics/thermo_mechanical.py` — composite of the two existing plugins (D13) | ✅ done |
+| Thermal-expansion coupling, syntax measured in the pinned container | ✅ done |
+| Example 03 — bar, 300 K to 500 K, free to expand | ✅ solves: `disp_x_max = 1.2085e-3` m |
+| Every BC checked against the variables the physics solve for | ✅ done |
+| 401 tests (372 unit + 29 docker integration) | ✅ passing |
+| MultiApps coupling | ⏳ deferred — see D13 |
+| Thermo-mechanical in the dock | ⏳ not started — the dock is heat-only |
+
+```bash
+python3 -m moosebridge run tests/examples/03_thermal_expansion_bar
+```
+
+Two parts of the coupling fail without an error when left out — the solve converges with
+zero displacement, or diverges with only a warning. Both are recorded in
+[docs/quick-facts.md](docs/quick-facts.md).
 
 ## Platform
 

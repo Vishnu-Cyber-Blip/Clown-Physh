@@ -183,6 +183,28 @@ def _bc_blocks(study: Study) -> Dict[str, Any]:
     return {"BCs": bcs} if bcs else {}
 
 
+def _check_bc_variables(study: Study, plugins: Iterable[Any]) -> None:
+    """Every boundary condition must act on a variable some physics actually solves for.
+
+    Each plugin validates only the BCs on its own variables, so a BC on a mistyped one
+    (``Temp`` for ``T``) belonged to nobody: it was never checked, was written into the
+    input, and failed only in the solver (audit R7). With coupled physics there are
+    several variables in play and the mistake is easier to make.
+    """
+    known: List[str] = []
+    for plugin in plugins:
+        for name in plugin.fields(study):
+            if name not in known:
+                known.append(name)
+
+    for bc in study.bcs:
+        if bc.get("variable") not in known:
+            raise InputGenError(
+                f"BC '{bc.get('name')}' acts on variable '{bc.get('variable')}', which no "
+                f"physics in this study solves for. Available: {', '.join(known) or '<none>'}"
+            )
+
+
 def _named_list_blocks(entries: Sequence[Mapping[str, Any]], block: str) -> Dict[str, Any]:
     """Turn ``[{name, type, ...}, ...]`` into ``{block: {name: {type, ...}}}``.
 
@@ -210,6 +232,7 @@ def build(study: Study, plugins: Iterable[Any]) -> HitBlock:
     *plugins* are already-instantiated :class:`~moosebridge.core.physics.base.PhysicsPlugin`
     objects matching ``study.physics``.
     """
+    plugins = list(plugins)  # walked twice below; a generator would be spent after once
     tree: Dict[str, Any] = {}
     merge_mappings(tree, _mesh_blocks(study), "mesh")
 
@@ -227,6 +250,7 @@ def build(study: Study, plugins: Iterable[Any]) -> HitBlock:
         merge_mappings(tree, contribution, f"physics '{plugin.name}'")
 
     merge_mappings(tree, _bc_blocks(study), "bcs")
+    _check_bc_variables(study, plugins)
 
     if study.executioner:
         merge_mappings(tree, {"Executioner": dict(study.executioner)}, "executioner")

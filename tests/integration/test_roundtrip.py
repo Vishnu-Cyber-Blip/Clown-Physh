@@ -16,7 +16,7 @@ from moosebridge.core.study import Study
 
 pytestmark = pytest.mark.docker
 
-EXAMPLE_NAMES = ["01_plate_conduction", "02_cantilever_beam"]
+EXAMPLE_NAMES = ["01_plate_conduction", "02_cantilever_beam", "03_thermal_expansion_bar"]
 
 
 @pytest.mark.parametrize("staged_study", EXAMPLE_NAMES, indirect=True)

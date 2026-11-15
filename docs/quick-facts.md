@@ -297,6 +297,52 @@ depend on. A study with that field at 300 K and a single 500 K boundary solves t
 everywhere and shows in ParaVis as a one-colour plate. Every temperature that should hold
 in the result is a row on the BCs tab; a gradient needs at least two.
 
+## Thermal expansion needs three things, and two fail quietly
+
+Coupling conduction to solid mechanics in one input needs all of:
+
+```
+[Physics/SolidMechanics/QuasiStatic/all]
+  eigenstrain_names = thermal_eigenstrain
+  temperature = T
+[]
+[Materials/steel_thermal_expansion]
+  type = ComputeThermalExpansionEigenstrain
+  temperature = T
+  thermal_expansion_coeff = 1.2e-05
+  stress_free_temperature = 300.0
+  eigenstrain_name = thermal_eigenstrain
+[]
+```
+
+Measured in the pinned container, 2026-11-15:
+
+- **No `eigenstrain_names`:** the eigenstrain material is ignored with no message. The solve
+  converges and every displacement is exactly zero.
+- **No `temperature` on the action:** MOOSE warns `Missing coupled variables {T}` and the
+  Newton solve stops with `DIVERGED_LINE_SEARCH`.
+- **`automatic_eigenstrain_names = true`** instead of the explicit list: diverged, even with
+  `temperature` set. Use the explicit list.
+
+`core/physics/thermo_mechanical.py` emits exactly the block above.
+
+## Phase 4 is complete (single-input coupling)
+
+Phase 4's coupled physics is done as one input solving temperature and displacement
+together (decision D13). `python3 -m moosebridge run tests/examples/03_thermal_expansion_bar`
+converges with `T_max = 500`, `T_min = 300`, `disp_x_max = 1.2085e-3` m and
+`vonmises_max = 3.0426e7` Pa; the Exodus file carries `T`, `disp_x`, `disp_y`, `disp_z`.
+372 unit tests and 29 `docker`-marked tests pass. MultiApps coupling is deferred, and the
+dock is still heat-only, so example 03 runs from the CLI. Opening the result in ParaVis is
+a manual step.
+
+## Every BC must act on a variable some physics solves for
+
+`hit_writer.build` refuses a boundary condition whose `variable` is not in the union of the
+plugins' `fields(study)`. Before 2026-11-15 a BC on a mistyped variable was validated by no
+plugin, written into the input, and failed only in the solver. `fields()` now takes the
+study, because solid mechanics has one displacement per spatial dimension.
+
 ## Verified smoke test
 
 `tests/examples/01_plate_conduction/plate.i` is a framework-only steady diffusion case

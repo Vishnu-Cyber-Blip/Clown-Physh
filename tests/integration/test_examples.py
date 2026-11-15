@@ -25,6 +25,18 @@ EXPECTED = {
         "tip_disp_y": -1.711592533843e-3,
         "vonmises_max": 3.9958886048833e7,
     },
+    # Phase 4. Conduction and elasticity in one input, coupled by thermal expansion. A
+    # non-zero disp_x_max is the plumbing check that matters: with `eigenstrain_names`
+    # missing from the action the solve still converges, and this value is exactly 0.
+    "03_thermal_expansion_bar": {
+        "T_max": 500.0,
+        "T_min": 300.0,
+        "disp_x_max": 1.2084644126723e-3,
+        "vonmises_max": 3.042615082798e7,
+    },
+    # Phase 3. The dock's own recorded output, solved — until now only its JSON was
+    # compared against the builder, and nothing ran it (audit T1).
+    "05_plate_from_dock": {"T_max": 500.0, "T_min": 300.0},
     # Phase 2. Same physics and the same answer as example 01, on a mesh that came from
     # SMESH via MED with every BC bound to a real group name — so an identical result here
     # is evidence the mesh bridge changed nothing it should not have.
