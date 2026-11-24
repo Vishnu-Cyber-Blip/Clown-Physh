@@ -12,7 +12,7 @@ import abc
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 
 class JobState(Enum):
@@ -44,12 +44,17 @@ class Runner(abc.ABC):
         run_dir: Path,
         ncpus: int = 1,
         mesh_file: Optional[Path] = None,
+        extra_files: Sequence[Path] = (),
     ) -> str:
         """Start a job; return an opaque job id.
 
         *mesh_file*, when given, is staged into the run directory beside the input. A
         ``FileMesh`` input refers to its mesh by bare filename so that no absolute host
         path enters the container command (decision D6).
+
+        *extra_files* are staged beside it the same way: sub-app inputs and the meshes they
+        read (decision D17). MOOSE resolves a sub-app's ``input_files`` relative to the
+        main input, so they must sit next to it.
         """
 
     @abc.abstractmethod

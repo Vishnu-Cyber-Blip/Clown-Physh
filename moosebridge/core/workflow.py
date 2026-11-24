@@ -23,10 +23,10 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from .. import __version__
-from . import physics, platform
+from . import multiapps, physics, platform
 from .inputgen import hit_writer, verify
 from .runner import docker as docker_runner
 from .runner.base import JobStatus
@@ -86,8 +86,15 @@ def stage(study_dir: Path, studies_root: Path) -> Path:
         )
     target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(study_dir / STUDY_FILENAME, target / STUDY_FILENAME)
-    _stage_mesh(study, target)
+    for member in _members(study):
+        _stage_mesh(member, target)
     return target
+
+
+def _members(study: Study) -> List[Study]:
+    """The study and each of its sub-apps (decision D17): everything with a mesh and an
+    input of its own."""
+    return [study] + [sub for _name, sub in study.subapp_studies()]
 
 
 def _stage_mesh(study: Study, target_dir: Path) -> None:
@@ -164,15 +171,34 @@ def prepare_mesh(study_dir: Path) -> Optional[Path]:
 
     study_dir = study_dir_of(study_dir)
     study = Study.load(study_dir)
-    source = study.mesh_file()
-    if source is None:
-        return None
-    if not source.is_file():
-        raise WorkflowError(
-            f"study '{study.name}' names mesh '{study.mesh.get('file')}' but there is no "
-            f"file at {source}"
-        )
-    return ensure_exodus(source, study.mesh_exodus())
+    converted = None
+    for member in _members(study):
+        source = member.mesh_file()
+        if source is None:
+            continue
+        if not source.is_file():
+            raise WorkflowError(
+                f"study '{member.name}' names mesh '{member.mesh.get('file')}' but there is "
+                f"no file at {source}"
+            )
+        exodus = ensure_exodus(source, member.mesh_exodus())
+        if member is study:
+            converted = exodus
+    _check_mesh_names(study)
+    return converted
+
+
+def _check_mesh_names(study: Study) -> None:
+    """Refuse two different meshes that would share one file name in the run folder."""
+    for file_name, owners in multiapps.mesh_names(study).items():
+        paths = {Path(path).resolve() for _owner, path in owners}
+        if len(paths) > 1:
+            who = " and ".join(owner for owner, _path in owners)
+            raise WorkflowError(
+                f"{who} read different meshes that are both called '{file_name}'. Every "
+                "mesh is copied into the run folder by its file name, so one would replace "
+                "the other. Rename one of them."
+            )
 
 
 def generate(study_dir: Path) -> Path:
@@ -183,7 +209,39 @@ def generate(study_dir: Path) -> Path:
     plugins = physics.plugins_for(study.physics)
     target = Path(study_dir) / INPUT_SUBDIR / INPUT_NAME
     hit_writer.write(study, plugins, target, __version__)
+    # One input per sub-app, beside case.i (decision D17). The main input was built first,
+    # so a [MultiApps] naming a sub-app the study lacks is refused before any is written.
+    expected = set()
+    for name, sub in study.subapp_studies():
+        sub_input = target.with_name(multiapps.input_name(name))
+        hit_writer.write(sub, physics.plugins_for(sub.physics), sub_input, __version__)
+        expected.add(sub_input.name)
+    # A sub-app removed from study.json must not leave its old input to be staged.
+    for stale in target.parent.glob("*" + multiapps.INPUT_SUFFIX):
+        if stale.name != INPUT_NAME and stale.name not in expected:
+            stale.unlink()
     return target
+
+
+def subapp_inputs(study_dir: Path) -> List[Path]:
+    """The generated sub-app inputs, which travel into every run folder beside case.i."""
+    study_dir = study_dir_of(study_dir)
+    study = Study.load(study_dir)
+    folder = Path(study_dir) / INPUT_SUBDIR
+    return [folder / multiapps.input_name(name) for name in sorted(study.subapps)]
+
+
+def run_files(study_dir: Path) -> List[Path]:
+    """Every file besides case.i and the main mesh a solve needs in its run folder:
+    sub-app inputs and the meshes they read."""
+    study = Study.load(study_dir_of(study_dir))
+    files = subapp_inputs(study_dir)
+    main_mesh = study.mesh_exodus()
+    for _name, sub in study.subapp_studies():
+        mesh = sub.mesh_exodus()
+        if mesh is not None and mesh != main_mesh and mesh not in files:
+            files.append(mesh)
+    return files
 
 
 def roundtrip_verify(study_dir: Path, input_file: Path, studies_root: Path):
@@ -191,7 +249,16 @@ def roundtrip_verify(study_dir: Path, input_file: Path, studies_root: Path):
     study = Study.load(study_dir)
     plugins = physics.plugins_for(study.physics)
     tree = hit_writer.build(study, plugins)
-    return verify.roundtrip(input_file, expected=tree, studies_root=studies_root)
+    result = verify.roundtrip(input_file, expected=tree, studies_root=studies_root)
+    # Section 2.3 says *every* generated file round-trips, so each sub-app input does too.
+    for name, sub in study.subapp_studies():
+        sub_tree = hit_writer.build(sub, physics.plugins_for(sub.physics))
+        verify.roundtrip(
+            Path(input_file).with_name(multiapps.input_name(name)),
+            expected=sub_tree,
+            studies_root=studies_root,
+        )
+    return result
 
 
 class InputRejected(WorkflowError):
@@ -244,7 +311,12 @@ def check(
     scratch = staged_dir / "_check"
     shutil.rmtree(scratch, ignore_errors=True)
     try:
-        runner.prepare(input_file, scratch, Study.load(staged_dir).mesh_exodus())
+        runner.prepare(
+            input_file,
+            scratch,
+            Study.load(staged_dir).mesh_exodus(),
+            extra_files=run_files(staged_dir),
+        )
         assert_input_accepted(runner, scratch)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -314,9 +386,10 @@ def submit(
 
     runner = runner or docker_runner.DockerRunner(studies_root=studies_root)
     mesh_file = Study.load(staged_dir).mesh_exodus()
+    extra = run_files(staged_dir)
     run_dir = new_run_dir(staged_dir)
     try:
-        runner.prepare(input_file, run_dir, mesh_file)
+        runner.prepare(input_file, run_dir, mesh_file, extra_files=extra)
         if check_input:
             assert_input_accepted(runner, run_dir)
     except Exception:
@@ -325,7 +398,9 @@ def submit(
         shutil.rmtree(run_dir, ignore_errors=True)
         raise
 
-    job_id = runner.submit(input_file, run_dir, ncpus=ncpus, mesh_file=mesh_file)
+    job_id = runner.submit(
+        input_file, run_dir, ncpus=ncpus, mesh_file=mesh_file, extra_files=extra
+    )
     return SubmittedRun(
         runner=runner,
         job_id=job_id,

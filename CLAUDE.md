@@ -42,6 +42,7 @@ salome-moose/
 │   │   ├── workflow.py          # stage → convert → generate → verify → check → submit (shared by CLI and dock)
 │   │   ├── syntax.py            # reads `moose-opt --json`: blocks, objects, parameters; advisories
 │   │   ├── templates.py         # the templates library
+│   │   ├── multiapps.py         # sub-app inputs vs the [MultiApps] that run them (D17)
 │   │   ├── platform.py          # paths, executables, the pinned image
 │   │   ├── physics/             # one plugin per physics, auto-discovered
 │   │   │   ├── base.py          # PhysicsPlugin: to_hit(), validate(), warnings(), form()
@@ -80,7 +81,9 @@ salome-moose/
 │       ├── 02_cantilever_beam/
 │       ├── 03_thermal_expansion_bar/
 │       ├── 04_plate_from_smesh/
-│       └── 05_plate_from_dock/
+│       ├── 05_plate_from_dock/
+│       ├── 06_test_block/
+│       └── 07_multiapp_thermal_expansion/
 └── docs/                        # decisions, quick facts, container contract, operating notes, audit
 ```
 
@@ -113,6 +116,7 @@ Do not guess install commands from memory: check the official docs for the curre
 | 3 | SALOME dock plugin (setup + run + load in ParaVis) | Example 01 done fully from GUI |
 | 4 | Coupled physics (thermo-mechanical, MultiApps) | Example 03 runs and results open in ParaVis |
 | 5 | `--json` syntax-driven forms, validation, templates library | New physics addable without UI code |
+| 6 | MultiApps: sub-app inputs generated, verified, staged and reported (D17) | Example 07 runs with its sub-app's results reported |
 
 ## 7. Conventions
 - Python ≥ the version bundled with SALOME; type hints; `ruff` + `pytest`.

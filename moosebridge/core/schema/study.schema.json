@@ -80,6 +80,31 @@
       "type": "object",
       "description": "MOOSE-verbatim blocks, merged into the input after the physics plugins (decision D14). A nested object in MOOSE's own vocabulary: an object value is a block, anything else is a parameter — e.g. {\"Kernels\": {\"time\": {\"type\": \"TimeDerivative\", \"variable\": \"T\"}}}. A block that clashes with what a plugin emits is refused rather than overwritten."
     },
+    "subapps": {
+      "type": "object",
+      "description": "Sub-app inputs for MOOSE's MultiApps (decision D17). Each key is the sub-app's name, which is also the stem of its generated input file (<name>.i, beside case.i). Each value is a study without 'name' or 'subapps'. The [MultiApps] and [Transfers] that use them go in this study's 'blocks'.",
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$", "not": { "const": "case" } },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["mesh", "executioner"],
+        "additionalProperties": false,
+        "properties": {
+          "units": { "$ref": "#/properties/units" },
+          "mesh": { "$ref": "#/properties/mesh" },
+          "blocks": { "$ref": "#/properties/blocks" },
+          "physics": { "$ref": "#/properties/physics" },
+          "materials": { "$ref": "#/properties/materials" },
+          "bcs": { "$ref": "#/properties/bcs" },
+          "executioner": { "$ref": "#/properties/executioner" },
+          "postprocessors": { "$ref": "#/properties/postprocessors" },
+          "outputs": { "$ref": "#/properties/outputs" }
+        },
+        "anyOf": [
+          { "required": ["physics"], "properties": { "physics": { "minItems": 1 } } },
+          { "required": ["blocks"], "properties": { "blocks": { "minProperties": 1 } } }
+        ]
+      }
+    },
     "physics": {
       "type": "array",
       "description": "One entry per physics. 'type' selects an auto-discovered PhysicsPlugin; remaining keys are that plugin's settings. May be empty when 'blocks' carries the whole problem.",

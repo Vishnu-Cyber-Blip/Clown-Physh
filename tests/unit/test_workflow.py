@@ -217,7 +217,7 @@ class TestMooseChecksTheInputBeforeSolving:
             self._result = InputCheck(ok=accept, output=output)
             self.calls = []
 
-        def prepare(self, input_file, run_dir, mesh_file=None):
+        def prepare(self, input_file, run_dir, mesh_file=None, extra_files=()):
             self.calls.append("prepare")
             return run_dir
 
@@ -225,7 +225,7 @@ class TestMooseChecksTheInputBeforeSolving:
             self.calls.append("check_input")
             return self._result
 
-        def submit(self, input_file, run_dir, ncpus=1, mesh_file=None):
+        def submit(self, input_file, run_dir, ncpus=1, mesh_file=None, extra_files=()):
             self.calls.append("submit")
             return run_dir.name
 

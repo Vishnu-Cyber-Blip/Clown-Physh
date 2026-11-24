@@ -458,6 +458,53 @@ relative to the main one), and `results` to tell their outputs apart. `[MultiApp
 It was put after Phase 5 because it mainly pays off for physics with different time scales,
 and transient solves only became reachable in Phase 5.
 
+## D17 — MultiApps: sub-apps are studies, MultiApps and Transfers stay verbatim
+
+**Date:** 2026-11-24 · **Status:** accepted (Phase 6, the work D16 deferred)
+
+**The shape.** `study.json` gains an optional `subapps` object. Each key is a sub-app's
+name, which is also the stem of its generated input `<name>.i`. Each value is a study
+without `name` or `subapps`, with the same keys, schema and plugins as any study. The
+`[MultiApps]` and `[Transfers]` blocks that run the sub-apps and move fields between them
+go in the main study's verbatim `blocks` (D14), in MOOSE's own vocabulary. The bridge
+invents no second vocabulary for coupling, so any MultiApp or Transfer type MOOSE offers is
+reachable.
+
+**Three things were measured in the pinned container rather than recalled:**
+
+1. MOOSE resolves a MultiApp's `input_files` relative to the **main input file**, not the
+   working directory. A run from `/mnt/d/studies` still found `subdir/sub.i` next to its
+   main input.
+2. A sub-app instance writes `<main output>_<MultiApp><index>.e` and `.csv` beside the main
+   input, e.g. `case_out_mechanics0.e`.
+3. `moose-opt --check-input` on the main input builds the sub-apps too. It refused a
+   misspelled object type in the sub-app, and a missing sub-app input.
+
+**What each stage does with them.** `generate` writes `input/<name>.i` beside `case.i` and
+deletes inputs of sub-apps since removed. `stage` and `prepare_mesh` handle every
+sub-app's file mesh. `roundtrip_verify` checks every generated file (§2.3 says *every*).
+`DockerRunner.prepare` copies the sub-app inputs and their meshes into the run folder by
+bare name, because of (1). `results` splits sub-app outputs from the main result, because
+of (2). The `--check-input` gate needed no change, because of (3).
+
+**One check the bridge adds.** `hit_writer.build` refuses the study when the inputs
+`[MultiApps]` runs and the sub-apps the study declares are not the same set. Either
+mismatch would otherwise show up only at solve time as a missing file, or never: a
+declared sub-app nobody runs is silently ignored.
+
+**Bare names everywhere in the run folder**, so two *different* files sharing a name are
+refused rather than overwritten, both for meshes (`workflow`) and for staged files (the
+runner).
+
+**Out of scope for now:** sub-apps of sub-apps; sub-app input files written by hand
+rather than generated; editing sub-apps from the dock. A `[MultiApps]` block can be added
+from the dock's Advanced tab, but the sub-app itself has to be written in `study.json`.
+
+**The evidence.** Example 07 splits example 03's bar across two apps, with conduction in
+the main app and mechanics in a sub-app fed `T`. It gives `disp_x_max = 1.2084644e-3` and
+`vonmises_max = 3.0426151e7`, the same values as example 03's single input. A steady
+one-way coupling is the same problem, so any difference would be the plumbing's.
+
 ## D15 — plugins describe their own forms; the dock renders them
 
 **Date:** 2026-11-15 · **Status:** accepted

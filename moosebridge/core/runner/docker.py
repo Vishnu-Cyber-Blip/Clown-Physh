@@ -24,7 +24,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from .. import platform as _platform
 from .base import JobState, JobStatus, Runner
@@ -231,14 +231,19 @@ class DockerRunner(Runner):
         run_dir: Path,
         ncpus: int = 1,
         mesh_file: Optional[Path] = None,
+        extra_files: Sequence[Path] = (),
     ) -> str:
         # Built before anything is created, so a bad `ncpus` leaves nothing half-made.
         command = moose_command(executable=self.executable, ncpus=ncpus)
-        run_dir = self.prepare(input_file, run_dir, mesh_file)
+        run_dir = self.prepare(input_file, run_dir, mesh_file, extra_files=extra_files)
         return self._launch(run_dir, command)
 
     def prepare(
-        self, input_file: Path, run_dir: Path, mesh_file: Optional[Path] = None
+        self,
+        input_file: Path,
+        run_dir: Path,
+        mesh_file: Optional[Path] = None,
+        extra_files: Sequence[Path] = (),
     ) -> Path:
         """Put the input (and mesh) into *run_dir* without starting anything.
 
@@ -269,6 +274,28 @@ class DockerRunner(Runner):
             target = run_dir / mesh_file.name
             if mesh_file.resolve() != target.resolve():
                 shutil.copyfile(mesh_file, target)
+
+        # Sub-app inputs and their meshes (decision D17). Measured: MOOSE resolves a
+        # MultiApp's `input_files` relative to the main input, so beside it is the only
+        # place they can be. Bare names in the run folder, so two files sharing a name
+        # would silently overwrite each other — refused instead.
+        placed = {RUN_INPUT_NAME: input_file}
+        if mesh_file is not None:
+            placed[Path(mesh_file).name] = Path(mesh_file)
+        for extra in extra_files:
+            extra = Path(extra)
+            if not extra.is_file():
+                raise DockerRunnerError(f"no file at {extra} to stage into the run")
+            earlier = placed.get(extra.name)
+            if earlier is not None and earlier.resolve() != extra.resolve():
+                raise DockerRunnerError(
+                    f"two different files would both be staged as '{extra.name}' in the "
+                    f"run folder ({earlier} and {extra}); rename one"
+                )
+            placed[extra.name] = extra
+            target = run_dir / extra.name
+            if extra.resolve() != target.resolve():
+                shutil.copyfile(extra, target)
 
         return run_dir
 

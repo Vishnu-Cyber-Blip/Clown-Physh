@@ -43,6 +43,14 @@ NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_.-]*$"
 #: (``01_plate_conduction``) but not with a dot, which rules out ``.`` and ``..`` — names
 #: that would resolve to the root itself or to its parent.
 STUDY_NAME_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+
+#: A sub-app's name is the stem of its input file, ``<name>.i``, which sits beside the main
+#: ``case.i`` in every run folder and is what the main input's ``[MultiApps]`` names in
+#: ``input_files`` (decision D17). No dot, so the stem cannot pretend to carry an extension.
+SUBAPP_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_-]*$"
+
+#: The main input's stem. A sub-app may not take it: both would be written to ``case.i``.
+MAIN_INPUT_STEM = "case"
 SCHEMA_PATH = Path(__file__).with_name("schema") / "study.schema.json"
 
 
@@ -68,6 +76,11 @@ class Study:
     #: else a parameter. This is how everything without a plugin gets in: fluids, transient
     #: kernels, functions, initial conditions. A study may consist of nothing else.
     blocks: Dict[str, Any] = field(default_factory=dict)
+    #: Sub-app inputs for MOOSE's MultiApps (decision D17): ``{name: body}``, where *body*
+    #: has the same keys as a study except ``name`` and ``subapps``. Each is generated as
+    #: ``<name>.i`` beside ``case.i``. The ``[MultiApps]`` and ``[Transfers]`` that use them
+    #: belong in this study's ``blocks``, in MOOSE's own vocabulary.
+    subapps: Dict[str, Any] = field(default_factory=dict)
 
     #: Folder the study was loaded from. Not serialised, not hashed.
     directory: Optional[Path] = field(default=None, compare=False, repr=False)
@@ -110,6 +123,9 @@ class Study:
         # hashes — exactly as it did before the key existed.
         if not data.get("blocks"):
             data.pop("blocks", None)
+        # Same reasoning: a study without sub-apps hashes as it always did.
+        if not data.get("subapps"):
+            data.pop("subapps", None)
         return data
 
     def dump(self, path: Optional[Path] = None) -> Path:
@@ -133,6 +149,42 @@ class Study:
         """
         blob = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+    # -- sub-apps (decision D17) -----------------------------------------------------
+
+    def subapp_studies(self) -> List[Tuple[str, "Study"]]:
+        """Each sub-app as a :class:`Study` of its own, in name order.
+
+        A sub-app is a complete problem, so it goes through the same plugins, the same
+        writer and the same validation as a main study. It lives in this study's folder:
+        a file mesh it names is relative to that folder, like the main study's.
+        """
+        found: List[Tuple[str, Study]] = []
+        for name in sorted(self.subapps):
+            body = self.subapps[name]
+            if not isinstance(body, dict):
+                raise StudyError(f"sub-app '{name}' must be an object, not {type(body).__name__}")
+            if name == MAIN_INPUT_STEM:
+                raise StudyError(
+                    f"a sub-app may not be called '{MAIN_INPUT_STEM}': its input would be "
+                    f"written over the main {MAIN_INPUT_STEM}.i"
+                )
+            nested = {"name", "subapps"} & set(body)
+            if nested:
+                raise StudyError(
+                    f"sub-app '{name}' may not set {', '.join(sorted(nested))}; its name is "
+                    "its key, and sub-apps of sub-apps are not supported"
+                )
+            known = {f for f in Study.__dataclass_fields__ if f not in ("directory", "name")}
+            unknown = set(body) - known
+            if unknown:
+                raise StudyError(
+                    f"sub-app '{name}': unknown key(s): {', '.join(sorted(unknown))}"
+                )
+            sub = Study(name=name, **{"units": self.units, **body})
+            sub.directory = self.directory
+            found.append((name, sub))
+        return found
 
     # -- convenience ----------------------------------------------------------------
 

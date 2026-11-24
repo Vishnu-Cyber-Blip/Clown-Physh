@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .exodus import RunOutputs, ResultsError, final_values, find_outputs
+from .exodus import RunOutputs, ResultsError, final_values, find_outputs, subapp_final_values
 
 #: " Solve Converged!" / " Solve Did NOT Converge!"
 _CONVERGED = re.compile(r"Solve Converged!")
@@ -55,6 +55,8 @@ class RunReport:
     outputs: RunOutputs
     log: LogSummary = field(default_factory=LogSummary)
     postprocessors: Dict[str, float] = field(default_factory=dict)
+    #: Final values per sub-app instance, e.g. ``{"thermo0": {...}}`` (decision D17).
+    subapp_postprocessors: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -136,8 +138,31 @@ def summarise(run_dir: Path) -> RunReport:
     except ResultsError:
         # A failed run has no CSV. The log summary is what the caller needs then.
         report.postprocessors = {}
+    try:
+        report.subapp_postprocessors = subapp_final_values(run_dir)
+    except ResultsError:
+        report.subapp_postprocessors = {}
 
     return report
+
+
+def _postprocessor_table(lines: List[str], row: Dict[str, float], title: str) -> None:
+    """Append one table of final values, headed by the step they belong to."""
+    values = {k: v for k, v in row.items() if k != "time"}
+    if not values:
+        return
+    lines.append("")
+    final_time = row.get("time")
+    heading = f"{title} (final step):"
+    if final_time is not None:
+        heading = f"{title} (final step, time = {final_time:g}):"
+    lines.append(heading)
+    width = max(len(name) for name in values)
+    for name, value in values.items():
+        if isinstance(value, float):
+            lines.append(f"  {name:<{width}}  {value:.6g}")
+        else:
+            lines.append(f"  {name:<{width}}  {value}")
 
 
 def format_report(report: RunReport) -> str:
@@ -165,23 +190,14 @@ def format_report(report: RunReport) -> str:
         lines.append(f"exodus: {report.outputs.exodus.name}  (open in ParaVis)")
     for path in report.outputs.csv_files:
         lines.append(f"csv:    {path.name}")
+    for label, path in sorted(report.outputs.subapp_exodus.items()):
+        lines.append(f"exodus: {path.name}  (sub-app {label})")
 
     # `time` is the CSV's own first column, not something [Postprocessors] declared, so it
     # is reported as the step it belongs to rather than listed as a postprocessor.
-    values = {k: v for k, v in report.postprocessors.items() if k != "time"}
-    if values:
-        lines.append("")
-        final_time = report.postprocessors.get("time")
-        heading = "postprocessors (final step):"
-        if final_time is not None:
-            heading = f"postprocessors (final step, time = {final_time:g}):"
-        lines.append(heading)
-        width = max(len(name) for name in values)
-        for name, value in values.items():
-            if isinstance(value, float):
-                lines.append(f"  {name:<{width}}  {value:.6g}")
-            else:
-                lines.append(f"  {name:<{width}}  {value}")
+    _postprocessor_table(lines, report.postprocessors, "postprocessors")
+    for label, values in sorted(report.subapp_postprocessors.items()):
+        _postprocessor_table(lines, values, f"sub-app {label} postprocessors")
 
     if report.log.had_error:
         lines.append("")

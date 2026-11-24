@@ -13,7 +13,7 @@ silently doing something different from what the container would do.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from .base import JobStatus, Runner
 
@@ -32,6 +32,7 @@ class LocalRunner(Runner):
         run_dir: Path,
         ncpus: int = 1,
         mesh_file: Optional[Path] = None,
+        extra_files: Sequence[Path] = (),
     ) -> str:
         raise NotImplementedError(_MESSAGE)
 

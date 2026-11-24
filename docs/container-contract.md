@@ -114,6 +114,17 @@ Two things fall out of it, both wanted:
 - No absolute path enters the container command string, which is what keeps section 3's
   space-free requirement easy to honour.
 
+**Sub-apps follow the same rule (decision D17).** A MultiApp's `input_files` is resolved
+relative to the main input, so each sub-app input is copied in beside `case.i`, and its
+outputs come back as `case_out_<MultiApp><index>.e` / `.csv` in the same folder:
+
+```
+runs/<UTC ts>/
+├── case.i  mechanics.i
+├── case_out.e  case_out.csv
+└── case_out_mechanics0.e  case_out_mechanics0.csv
+```
+
 The alternative — setting `Outputs/file_base` to an absolute path inside the run directory
 — was rejected: it bakes a host path into the generated input, so the file stops being
 portable and stops matching its own study hash's meaning.

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from .. import multiapps
 from .. import study as _study
 from ..study import Study
 
@@ -277,6 +278,14 @@ def build(study: Study, plugins: Iterable[Any]) -> HitBlock:
     # cannot silently redefine a parameter the plugin set.
     if study.blocks:
         merge_mappings(tree, study.blocks, "blocks")
+
+    # Sub-apps (decision D17): what [MultiApps] runs and what the study declares must be
+    # the same set, or the solve fails on a missing file — or a sub-app is never run.
+    if study.subapps or multiapps.referenced_inputs(study):
+        issues = multiapps.problems(study)
+        if issues:
+            joined = "\n  - ".join(issues)
+            raise InputGenError(f"the study's sub-apps do not match its [MultiApps]:\n  - {joined}")
 
     root = HitBlock("")
     for name in _ordered(tree):

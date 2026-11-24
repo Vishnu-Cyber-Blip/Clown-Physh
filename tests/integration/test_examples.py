@@ -41,6 +41,19 @@ EXPECTED = {
     # SMESH via MED with every BC bound to a real group name — so an identical result here
     # is evidence the mesh bridge changed nothing it should not have.
     "04_plate_from_smesh": {"T_max": 500.0, "T_min": 300.0},
+    # Phase 6. Example 03's bar split across two apps: conduction in the main input, the
+    # mechanics in a sub-app fed T by a MultiAppCopyTransfer (decision D17). The main
+    # input's own postprocessors; the sub-app's are pinned below.
+    "07_multiapp_thermal_expansion": {"T_max": 500.0, "T_min": 300.0},
+}
+
+#: Sub-app postprocessors, keyed by MOOSE's instance label (MultiApp name + index).
+#: Measured 2026-11-24. They equal example 03's single-input values: a steady one-way
+#: coupling is the same problem, so any difference would be the plumbing's.
+EXPECTED_SUBAPPS = {
+    "07_multiapp_thermal_expansion": {
+        "mechanics0": {"disp_x_max": 1.2084644126723e-3, "vonmises_max": 3.042615082798e7},
+    },
 }
 
 
@@ -68,6 +81,40 @@ def test_example_runs_to_completion(staged_study, studies_root):
     expected = EXPECTED[staged_study.name.removeprefix("_test_")]
     for key, want in expected.items():
         assert summary.postprocessors[key] == pytest.approx(want, rel=1e-6)
+
+    for label, values in EXPECTED_SUBAPPS.get(staged_study.name.removeprefix("_test_"), {}).items():
+        assert label in summary.outputs.subapp_exodus, f"no Exodus for sub-app {label}"
+        for key, want in values.items():
+            assert summary.subapp_postprocessors[label][key] == pytest.approx(want, rel=1e-6)
+
+
+@pytest.mark.parametrize("staged_study", ["07_multiapp_thermal_expansion"], indirect=True)
+def test_a_subapp_run_folder_is_self_contained(staged_study, studies_root):
+    """Every input the solve read sits in its run folder, so the run reproduces (D6, D17)."""
+    assert cli.main(["run", str(staged_study), "--studies-root", str(studies_root), "--quiet"]) == 0
+    run_dir = sorted((staged_study / "runs").iterdir())[0]
+    names = {path.name for path in run_dir.iterdir()}
+    assert {"case.i", "mechanics.i", "case_out.e", "case_out_mechanics0.e"} <= names
+    found = exodus.find_outputs(run_dir)
+    assert found.exodus.name == "case_out.e", "a sub-app file must not be taken for the result"
+
+
+@pytest.mark.parametrize("staged_study", ["07_multiapp_thermal_expansion"], indirect=True)
+def test_moose_checks_the_subapp_input_too(staged_study, studies_root):
+    """`--check-input` on the main input builds the sub-apps; a bad sub-app is refused."""
+    import json
+
+    raw = json.loads((staged_study / "study.json").read_text(encoding="utf-8"))
+    materials = raw["subapps"]["mechanics"]["blocks"]["Materials"]
+    materials["steel_thermal_expansion"]["type"] = "ComputeThermalExpansionEigenstrainTypo"
+    (staged_study / "study.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    code = cli.main(["run", str(staged_study), "--studies-root", str(studies_root), "--quiet"])
+    assert code != 0
+    # The same contract as a refused main input (test_workflow): `runs/` may exist, but no
+    # run folder is left inside it.
+    runs = staged_study / "runs"
+    assert not runs.exists() or list(runs.iterdir()) == [], "a refused input leaves no run"
 
 
 @pytest.mark.parametrize("staged_study", ["03_thermal_expansion_bar"], indirect=True)

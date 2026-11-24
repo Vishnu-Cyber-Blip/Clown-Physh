@@ -454,6 +454,36 @@ no UI code (asserted by test). 504 unit and 46 `docker`-marked tests pass. Still
 GUI click-through in the real desktop, MultiApps (D16), and the audit items listed in
 `docs/audit-2026-11-15.md` section 0.
 
+## MOOSE finds a sub-app's input beside the main input
+
+A MultiApp's `input_files` is resolved relative to the **main input file**, not the
+working directory. Measured 2026-11-24: run from `/mnt/d/studies` with
+`-i _probe/b/main.i`, MOOSE read `_probe/b/subdir/sub.i` for `input_files = subdir/sub.i`.
+So the run folder must hold every sub-app input beside `case.i`, and
+`DockerRunner.prepare(..., extra_files=...)` copies them there (decision D17).
+
+## A sub-app's output is `<main output>_<MultiApp><index>`
+
+Measured 2026-11-24: a `[MultiApps/thermo]` writes `main_out_thermo0.e` and
+`main_out_thermo0.csv` beside `main_out.*`. Index 0 is the first instance. Its log lines
+are prefixed `thermo0:` in the same `moose.log`. `find_outputs` keeps these out of
+`exodus` and `csv_files` and lists them under `subapp_exodus` / `subapp_csv` by label.
+
+## `--check-input` reaches into sub-apps
+
+`moose-opt -i main.i --check-input` builds every sub-app too. Measured 2026-11-24: it
+refused `A 'Difusion' is not a registered object` inside the sub-app, and
+`Unable to open file ".../sub.i"` when the sub-app input was missing. So the existing gate
+before every solve covers MultiApps studies unchanged.
+
+## Phase 6 (MultiApps) works through `subapps`
+
+`study.json`'s `subapps` holds one study per sub-app, generated as `<name>.i`. The
+`[MultiApps]` and `[Transfers]` go in the main study's `blocks`. The bridge refuses the
+study unless the inputs `[MultiApps]` runs and the declared sub-apps match exactly.
+Example 07 runs from the CLI; the dock doesn't edit sub-apps. 571 unit and 59
+`docker`-marked tests pass. D17 has the design.
+
 ## Verified smoke test
 
 `tests/examples/01_plate_conduction/plate.i` is a framework-only steady diffusion case
