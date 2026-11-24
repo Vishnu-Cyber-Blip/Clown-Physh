@@ -15,6 +15,8 @@ Nothing here imports salome either: the SMESH mesh arrives as an opaque object f
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -65,6 +67,7 @@ class DockController:
         self,
         form: Optional[FormState] = None,
         studies_root: Optional[Path] = None,
+        background: bool = False,
     ) -> None:
         self.form = form or FormState()
         self.studies_root = Path(studies_root) if studies_root else None
@@ -74,6 +77,18 @@ class DockController:
         self._log_position = 0
         #: Advisories from the last run(), kept so the final report can repeat them.
         self._run_warnings: List[str] = []
+        #: Whether run() and cancel() hand their slow part to a worker thread (audit G4).
+        #: The dock sets it: `workflow.submit` stages, converts and starts two containers
+        #: before the solve begins, which froze the Qt event loop for seconds to tens of
+        #: seconds. Headless callers keep the simpler synchronous behaviour.
+        self.background = background
+        self._executor: Optional[ThreadPoolExecutor] = None
+        #: The submission still being prepared in the background, if any.
+        self._preparing: Optional[Future] = None
+        #: Cancel was pressed while the submission was still being prepared.
+        self._cancel_requested = False
+        #: A background preparation that failed, reported by the next summarise().
+        self._failure: Optional[Result] = None
 
     # -- what the plugins offer (decision D15) ------------------------------------------
     #
@@ -279,7 +294,9 @@ class DockController:
         )
 
     def is_running(self) -> bool:
-        """True while a submitted solve has not finished."""
+        """True while a solve is being prepared or has not finished."""
+        if self._preparing is not None:
+            return True
         if self.submitted is None:
             return False
         try:
@@ -433,7 +450,23 @@ class DockController:
         return Result(ok=True, message="study is valid")
 
     def save(self) -> Result:
-        """Write ``study.json`` into the study folder."""
+        """Write ``study.json`` into the study folder.
+
+        Refused when the study has been renamed since its folder was made (audit G6): the
+        folder already holds that study's mesh, so writing the new name into it would
+        give a folder called one thing a study.json called another — and the next run
+        would stage the new name somewhere the mesh is not.
+        """
+        renamed = self._renamed_from()
+        if renamed:
+            return Result(
+                ok=False,
+                message=(
+                    f"this study's folder is '{renamed}', but its name is now "
+                    f"'{self.form.name}'. Change the name back, or press New study to "
+                    "start a separate one (its mesh must be exported again)."
+                ),
+            )
         try:
             study_dir = self.study_dir or study_builder.studies_root_target(
                 self.form.name, self.studies_root
@@ -446,6 +479,36 @@ class DockController:
 
         self.study_dir = study_dir
         return Result(ok=True, message=f"wrote {path}", data={"study_json": path})
+
+    def _renamed_from(self) -> Optional[str]:
+        """The folder's name, if the form's study name no longer matches it."""
+        if self.study_dir is None:
+            return None
+        folder = Path(self.study_dir).name
+        return folder if (self.form.name or "").strip() != folder else None
+
+    def has_study_folder(self) -> bool:
+        """True once the study's folder exists — the point after which its name is fixed."""
+        return self.study_dir is not None
+
+    def new_study(self) -> Result:
+        """Forget the current study's folder so the next export starts a new one.
+
+        The form and the picked SMESH mesh are kept: the usual reason is "the same setup,
+        under another name". The mesh has to be exported again, into the new folder.
+        """
+        if self.is_running():
+            return Result(ok=False, message="a solve is still running; cancel it first")
+        old = self.study_dir
+        self.study_dir = None
+        self.form.mesh_file = None
+        self.submitted = None
+        self._failure = None
+        self._log_position = 0
+        message = "started a new study — give it a name and export the mesh"
+        if old is not None:
+            message += f" ('{Path(old).name}' is left as it was)"
+        return Result(ok=True, message=message)
 
     # -- running ---------------------------------------------------------------------
 
@@ -460,10 +523,14 @@ class DockController:
         the first job running with nothing able to follow or cancel it.
         """
         if self.is_running():
+            where = (
+                f" in {self.submitted.run_dir.name}" if self.submitted is not None
+                else " (still being prepared)"
+            )
             return Result(
                 ok=False,
                 message=(
-                    f"a solve is already running in {self.submitted.run_dir.name}. "
+                    f"a solve is already running{where}. "
                     "Wait for it to finish, or press Cancel first."
                 ),
             )
@@ -476,19 +543,40 @@ class DockController:
         if not checked.ok:
             return checked
 
-        try:
-            self.submitted = workflow.submit(
-                self.study_dir,
-                studies_root=self.studies_root,
-                ncpus=ncpus,
-                verify_input=verify_input,
-                check_input=check_input,
+        submit_args = dict(
+            studies_root=self.studies_root,
+            ncpus=ncpus,
+            verify_input=verify_input,
+            check_input=check_input,
+        )
+        self._log_position = 0
+        self._run_warnings = list(checked.warnings)
+        self._failure = None
+        self._cancel_requested = False
+
+        if self.background:
+            # Everything above is quick and answers at once; staging, conversion and the
+            # two containers are not, so they leave the GUI thread (audit G4). poll()
+            # collects the outcome.
+            self.submitted = None
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="moosebridge-submit"
+                )
+            self._preparing = self._executor.submit(
+                workflow.submit, self.study_dir, **submit_args
             )
+            return Result(
+                ok=True,
+                message="preparing the run: staging, input checks, starting MOOSE…",
+                warnings=checked.warnings,
+            )
+
+        try:
+            self.submitted = workflow.submit(self.study_dir, **submit_args)
         except Exception as exc:
             return Result(ok=False, message=str(exc))
 
-        self._log_position = 0
-        self._run_warnings = list(checked.warnings)
         return Result(
             ok=True,
             message=f"solving in {self.submitted.run_dir.name}",
@@ -504,6 +592,11 @@ class DockController:
         Called from the dock's ``QTimer``. Returns only what has been appended since the
         last call, so a long solve does not re-render its whole log every tick.
         """
+        if self._preparing is not None:
+            if not self._preparing.done():
+                return {"running": True, "new_text": "", "state": None, "preparing": True}
+            self._collect_preparation()
+
         if self.submitted is None:
             return {"running": False, "new_text": "", "state": None}
 
@@ -530,8 +623,25 @@ class DockController:
             "converged": progress.converged if progress else None,
         }
 
+    def _collect_preparation(self) -> None:
+        """Take the finished background submission: a running job, or why there is none."""
+        future, self._preparing = self._preparing, None
+        try:
+            self.submitted = future.result()
+        except Exception as exc:
+            self.submitted = None
+            self._failure = Result(ok=False, message=str(exc),
+                                   warnings=list(self._run_warnings))
+            return
+        if self._cancel_requested:
+            # Pressed while staging or checking; honoured the moment there is a job.
+            self._cancel_requested = False
+            self._cancel_submitted()
+
     def summarise(self) -> Result:
         """The finished run's report — the same text the CLI prints."""
+        if self._failure is not None:
+            return self._failure
         if self.submitted is None:
             return Result(ok=False, message="nothing has been run yet")
 
@@ -551,10 +661,38 @@ class DockController:
         )
 
     def cancel(self) -> Result:
+        if self._preparing is not None:
+            if self._preparing.cancel():
+                # Never started: nothing was staged into a run folder or launched.
+                self._preparing = None
+                self._failure = Result(ok=False, message="cancelled before the run started")
+                return Result(ok=True, message="cancelled before the run started")
+            self._cancel_requested = True
+            return Result(
+                ok=True,
+                message="cancel requested — MOOSE will be stopped as soon as it starts",
+            )
         if self.submitted is None:
             return Result(ok=False, message="nothing is running")
-        self.submitted.cancel()
+        self._cancel_submitted()
+        if self.background:
+            return Result(ok=True, message="cancelling…")
         return Result(ok=True, message="cancelled")
+
+    def _cancel_submitted(self) -> None:
+        """`docker kill` the job; off the GUI thread when the dock is driving (audit G4)."""
+        job = self.submitted
+        if not self.background:
+            job.cancel()
+            return
+
+        def kill():
+            try:
+                job.cancel()
+            except Exception:
+                pass  # the next poll() reports the job's real state either way
+
+        threading.Thread(target=kill, name="moosebridge-cancel", daemon=True).start()
 
     # -- results ---------------------------------------------------------------------
 

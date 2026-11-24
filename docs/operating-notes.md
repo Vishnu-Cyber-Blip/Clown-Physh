@@ -127,8 +127,8 @@ To confirm the GUI from a script, poll Windows for a window whose title matches 
 ## 7. Working agreements with the user
 
 - **Build on D:** (§1). Raised unprompted and enforced; treat as standing.
-- **Don't commit unless asked.** The Phase 0 scaffold has been left *staged but
-  uncommitted* by explicit choice.
+- **Don't commit unless asked.** Phases 0–5 are committed, one branch per phase, each
+  only because the user asked; a request covers that request, not the default.
 - **Docker store move: declined.** Do not re-raise below the C: < 15 GB trigger.
 - Prefers being asked before shared infrastructure is touched — the Docker store holds
   three other projects.

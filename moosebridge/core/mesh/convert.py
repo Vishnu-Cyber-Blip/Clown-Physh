@@ -52,6 +52,23 @@ LEN_NAME = 256
 #: without a NetCDF reader. See `group_names()`.
 SIDECAR_SUFFIX = ".groups.json"
 
+#: Bumped whenever a change here or in elements.py would make an earlier conversion of the
+#: same MED come out differently. A converted mesh records the version that wrote it, so a
+#: fix to a side table or a winding rule reaches meshes converted before it (audit R11).
+#: 2: planar meshes in any coordinate plane, clockwise 2D elements re-wound (audit M1).
+CONVERTER_VERSION = 2
+
+
+def file_digest(path: Path) -> str:
+    """SHA-256 of a file's bytes: what "the mesh changed" means, unlike an mtime."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
 
 class ConversionError(RuntimeError):
     """The mesh cannot be converted without losing or inventing information."""
@@ -169,7 +186,7 @@ def read_med(path: Path) -> MeshData:
         raise ConversionError(f"{path.name} contains no elements")
 
     mesh_dim = max(et.dim for et, _, _ in typed_blocks)
-    points = _coordinates(np.asarray(mesh.points), mesh_dim)
+    points = _coordinates(np.asarray(mesh.points), mesh_dim, path)
 
     data = MeshData(points=points, dim=points.shape[1])
     _read_blocks(data, typed_blocks, cell_tags, mesh_dim, path)
@@ -254,6 +271,14 @@ def check_orientation(data: MeshData, path: Optional[Path] = None) -> None:
                                       block.element_type)
             if measure is not None and measure <= 0.0:
                 bad += 1
+        if bad and block.element_type.dim == 2:
+            # Clockwise elements were re-wound on read, so what is left has zero area.
+            raise ConversionError(
+                f"{where}{bad} of {len(block.connectivity)} "
+                f"{block.element_type.exodus} elements in block '{block.name}' are "
+                f"degenerate (zero area). Re-mesh the face in SALOME; a collapsed element "
+                f"cannot be solved on."
+            )
         if bad:
             raise ConversionError(
                 f"{where}{bad} of {len(block.connectivity)} "
@@ -266,21 +291,64 @@ def check_orientation(data: MeshData, path: Optional[Path] = None) -> None:
             )
 
 
-def _coordinates(points, mesh_dim: int):
-    """Drop a constant trailing coordinate so a planar mesh becomes genuinely 2D.
+def _coordinates(points, mesh_dim: int, path: Optional[Path] = None):
+    """Drop constant coordinates so a planar mesh becomes genuinely 2D.
 
     SALOME's `autoDimension` usually does this already, but a planar mesh exported with
     three coordinates would otherwise reach MOOSE as a surface in 3D space, which it
     cannot solve on — and the resulting error says nothing about coordinates.
+
+    The constant coordinate is found, not assumed to be the last one: a plate drawn in the
+    XZ or YZ plane keeps the other two, in their original order (audit M1). Before, only a
+    constant *z* was dropped, so an XZ plate kept three columns, its area was taken from x
+    and y alone, came out zero, and the mesh was refused as "inverted". The kept columns
+    become MOOSE's x and y.
     """
     import numpy as np
 
     if points.shape[1] <= mesh_dim:
         return points
-    trailing = points[:, mesh_dim:]
-    if np.allclose(trailing, trailing[0], atol=1e-12):
-        return np.ascontiguousarray(points[:, :mesh_dim])
-    return points
+    constant = [
+        column
+        for column in range(points.shape[1])
+        if np.allclose(points[:, column], points[0, column], atol=1e-12)
+    ]
+    surplus = points.shape[1] - mesh_dim
+    if len(constant) < surplus:
+        where = f"{path.name}: " if path else ""
+        raise ConversionError(
+            f"{where}a {mesh_dim}D mesh must lie in a coordinate plane (x, y or z "
+            f"constant), but this one does not — it is tilted or curved. Rebuild the "
+            f"geometry in the XY, XZ or YZ plane in SALOME and mesh it again."
+        )
+    # Prefer dropping trailing columns, which is what the old rule did, so an XY plate
+    # keeps (x, y) exactly as before.
+    drop = set(sorted(constant, reverse=True)[:surplus])
+    keep = [column for column in range(points.shape[1]) if column not in drop]
+    return np.ascontiguousarray(points[:, keep])
+
+
+def _rewind_clockwise(points, connectivity, element_type: ElementType):
+    """Reverse the winding of clockwise 2D elements, returning the corrected rows.
+
+    Needs only the first two coordinates, which `_coordinates` has made the mesh's own
+    plane. Degenerate (zero-area) elements are left alone so `check_orientation` still
+    refuses them.
+    """
+    import numpy as np
+
+    if element_type.dim != 2 or not element_type.reversal or len(connectivity) == 0:
+        return connectivity
+    corners = connectivity[:, : element_type.corners]
+    x = points[corners, 0]
+    y = points[corners, 1]
+    area = 0.5 * np.sum(x * np.roll(y, -1, axis=1) - np.roll(x, -1, axis=1) * y, axis=1)
+    clockwise = area < 0.0
+    if not clockwise.any():
+        return connectivity
+    fixed = connectivity.copy()
+    fixed[clockwise] = connectivity[clockwise][:, list(element_type.reversal)]
+    return fixed
 
 
 def _group_names(cell_tags: Dict[int, List[str]], family: int) -> List[str]:
@@ -316,6 +384,8 @@ def _read_blocks(data, typed_blocks, cell_tags, mesh_dim, path) -> None:
             # inverted (measured: volume -0.04 instead of +0.04). See elements.py.
             if element_type.permutation:
                 selected = selected[:, list(element_type.permutation)]
+            # A clockwise 2D element is SALOME's reversed face, not a table error (M1).
+            selected = _rewind_clockwise(data.points, selected, element_type)
             data.blocks.append(
                 ElementBlock(
                     # Family 0 is MED's "no family". libMesh itself writes an empty
@@ -437,7 +507,9 @@ def _check_names(data: MeshData) -> None:
                 )
 
 
-def write_exodus(data: MeshData, path: Path, title: str = "") -> Path:
+def write_exodus(
+    data: MeshData, path: Path, title: str = "", source: Optional[Path] = None
+) -> Path:
     """Write *data* as an Exodus II file, names and all.
 
     The structure mirrors what libMesh itself writes — separate `coordx`/`coordy`/`coordz`
@@ -491,7 +563,7 @@ def write_exodus(data: MeshData, path: Path, title: str = "") -> Path:
         _write_sidesets(out, data)
         _write_nodesets(out, data)
 
-    _write_sidecar(data, path)
+    _write_sidecar(data, path, source)
     return path
 
 
@@ -569,18 +641,25 @@ def _write_nodesets(out, data: MeshData) -> None:
         var[:] = np.array([n + 1 for n in nodeset.nodes], dtype="i4")
 
 
-def _write_sidecar(data: MeshData, mesh_path: Path) -> Path:
+def _write_sidecar(data: MeshData, mesh_path: Path, source: Optional[Path] = None) -> Path:
     """Record the group names next to the mesh, as plain JSON.
 
     This keeps `netCDF4` out of the *validation* path: `physics/base.py` checks BC boundary
     names against the mesh's real groups, and reading a small JSON file is both cheaper and
     one dependency lighter than opening the Exodus file to do it. It is also directly
     readable by a human wondering what names a mesh offers.
+
+    It also records what the mesh was made from — the source MED's digest and the
+    converter version — which is how `ensure_exodus` knows whether it is still current.
     """
     sidecar = mesh_path.with_suffix(mesh_path.suffix + SIDECAR_SUFFIX)
     payload = dict(data.names())
     payload["mesh"] = mesh_path.name
     payload["dim"] = data.dim
+    payload["converter"] = CONVERTER_VERSION
+    if source is not None:
+        payload["source"] = Path(source).name
+        payload["source_sha256"] = file_digest(Path(source))
     sidecar.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return sidecar
 
@@ -593,16 +672,20 @@ def convert(med_path: Path, exodus_path: Optional[Path] = None) -> Path:
     med_path = Path(med_path)
     target = Path(exodus_path) if exodus_path else med_path.with_suffix(".e")
     data = read_med(med_path)
-    return write_exodus(data, target, title=med_path.stem)
+    return write_exodus(data, target, title=med_path.stem, source=med_path)
 
 
 def ensure_exodus(source: Path, target: Optional[Path] = None) -> Path:
     """Make sure an Exodus file exists for *source*, converting only when needed.
 
     *source* may be the MED straight out of SALOME or an already converted Exodus. The
-    conversion is skipped when the Exodus is present and no older than the MED, so calling
-    this before every run costs nothing on an unchanged mesh — the same reasoning that
-    makes re-running the mesh step safe from the UI.
+    conversion is skipped only when the Exodus's sidecar says it was made from a MED with
+    exactly these bytes, by this converter version. So calling this before every run
+    costs one hash on an unchanged mesh, and is safe to repeat from the UI.
+
+    It used to compare mtimes, which missed two cases (audit R11): a MED replaced by a file
+    with an older mtime (a copy that preserved times, a restore from backup) kept the old
+    Exodus, and a fix to the converter never reached a mesh converted before it.
     """
     source = Path(source)
     if not source.is_file():
@@ -625,14 +708,23 @@ def ensure_exodus(source: Path, target: Optional[Path] = None) -> Path:
 
     exodus = Path(target) if target else source.with_suffix(".e")
     sidecar = exodus.with_suffix(exodus.suffix + SIDECAR_SUFFIX)
-    fresh = (
-        exodus.is_file()
-        and sidecar.is_file()
-        and exodus.stat().st_mtime >= source.stat().st_mtime
-    )
-    if fresh:
+    if exodus.is_file() and _made_from(sidecar, source):
         return exodus
     return convert(source, exodus)
+
+
+def _made_from(sidecar: Path, source: Path) -> bool:
+    """Whether *sidecar* records a conversion of exactly *source*, by this converter."""
+    if not sidecar.is_file():
+        return False
+    try:
+        payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        payload.get("converter") == CONVERTER_VERSION
+        and payload.get("source_sha256") == file_digest(source)
+    )
 
 
 def group_names(mesh_path: Path) -> Dict[str, List[str]]:

@@ -761,3 +761,39 @@ take the whole Plugins menu down. `salome_plugin/__init__.py` catches both.
 nodesets it emitted. Validation reads that rather than opening the Exodus file, which keeps
 `netCDF4` out of the validation path. `python3 -m moosebridge mesh <study>` prints it — the
 way to find out what group names a mesh offers before writing BCs against them.
+
+## A converted mesh is current only if its sidecar says so
+
+The sidecar also records `source_sha256` (the MED it was made from) and `converter`
+(`convert.CONVERTER_VERSION`). `ensure_exodus` reconverts when either differs. Comparing
+mtimes, as it did until 2026-11-24, kept a stale Exodus when a MED was replaced by a file
+with an older mtime, and never let a converter fix reach a mesh converted before it (audit
+R11). **Bump `CONVERTER_VERSION` whenever a change to `convert.py` or `elements.py` would
+convert the same MED differently.** A sidecar with no provenance is reconverted once.
+
+## A 2D mesh may lie in any coordinate plane
+
+`convert._coordinates` drops whichever coordinate is constant, not only z. The two that
+remain become MOOSE's x and y in their original order: in an **XZ** plate, SALOME's z is
+MOOSE's `y`, so `disp_y` there is SALOME's z-displacement. A plate that is tilted, with no
+constant coordinate, is refused. Clockwise 2D elements, which SALOME writes for a reversed
+face, are re-wound on read rather than refused as "inverted". Measured 2026-11-24: an XZ
+plate and a mirrored XY plate both reach MOOSE with volume +0.2 and both sidesets (audit
+M1).
+
+## The dock prepares a run off the GUI thread
+
+`DockController(background=True)`, which the dock uses, hands `workflow.submit` (staging,
+conversion, round-trip verify, `--check-input`) to a worker thread and collects it in
+`poll()`. Cancel runs `docker kill` on a thread too, and a Cancel pressed during preparation
+stops the job the moment it starts. Export deliberately stays on the GUI thread, because
+`ExportMED` is a call on the live SMESH object. Headless callers and the tests keep the
+synchronous default (audit G4).
+
+## A study's name is fixed once its folder exists
+
+After the mesh is exported the study's folder exists and is named after the study, so the
+dock locks the name field and `controller.save()` refuses a mismatching name. **New study**
+forgets the folder (the form and the picked mesh are kept) so the next export makes a new
+one. Before 2026-11-24 a rename wrote `study.json` with the new name into the old folder
+(audit G6).

@@ -59,6 +59,11 @@ class ElementType:
     #: Empty means identity. MED is opposite-handed to Exodus in 3D — see the comment
     #: above SUPPORTED for how each permutation was derived and verified.
     permutation: Tuple[int, ...] = ()
+    #: For 2D types: the node order that reverses an element's winding. A 2D element's
+    #: winding is its own property, not a format convention — SALOME writes a reversed face
+    #: clockwise — so a clockwise element is re-wound on read rather than refused (audit
+    #: M1). Quadratic types move their mid-edge nodes with the edges they belong to.
+    reversal: Tuple[int, ...] = ()
 
     def side_sets(self) -> Tuple[frozenset, ...]:
         """Each side as an unordered corner set, for matching boundary faces."""
@@ -108,9 +113,11 @@ SUPPORTED: Dict[str, ElementType] = {
     "hexahedron": ElementType(
         "hexahedron", "HEX8", 3, 8, _HEX_SIDES, (0, 3, 2, 1, 4, 7, 6, 5)
     ),
-    "quad": ElementType("quad", "QUAD4", 2, 4, _QUAD_SIDES),
-    "triangle": ElementType("triangle", "TRI3", 2, 3, _TRI_SIDES),
-    "triangle6": ElementType("triangle6", "TRI6", 2, 3, _TRI_SIDES),
+    "quad": ElementType("quad", "QUAD4", 2, 4, _QUAD_SIDES, reversal=(0, 3, 2, 1)),
+    "triangle": ElementType("triangle", "TRI3", 2, 3, _TRI_SIDES, reversal=(0, 2, 1)),
+    "triangle6": ElementType(
+        "triangle6", "TRI6", 2, 3, _TRI_SIDES, reversal=(0, 2, 1, 5, 4, 3)
+    ),
     # -- curve and point types: sides of 2D meshes, or ignorable 1D filler --------
     "line": ElementType("line", "BAR2", 1, 2),
     "line3": ElementType("line3", "BAR3", 1, 2),

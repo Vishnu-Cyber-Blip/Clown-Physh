@@ -223,6 +223,132 @@ class TestOrientationGuard:
             convert.check_orientation(data)
 
 
+def _plate_variant(tmp_path, name, transform):
+    """The real-SMESH plate fixture with its points moved, written back to MED.
+
+    meshio's MED writer carries `cell_tags` / `point_tags` through "med -> med", so the
+    group names are still the ones SMESH wrote; only the coordinates change.
+    """
+    mesh = meshio.read(str(FIXTURES / "plate_quad4.med"))
+    points = np.asarray(mesh.points, dtype=float)
+    if points.shape[1] == 2:
+        points = np.c_[points, np.zeros(len(points))]
+    moved = meshio.Mesh(transform(points), mesh.cells,
+                        cell_data=mesh.cell_data, point_data=mesh.point_data)
+    moved.cell_tags = mesh.cell_tags
+    moved.point_tags = mesh.point_tags
+    target = tmp_path / f"plate_{name}.med"
+    meshio.write(str(target), moved, file_format="med")
+    return target
+
+
+def _zeros(p):
+    return np.zeros(len(p))
+
+
+#: A plate that is valid but not in XY with an anticlockwise winding (audit M1). Each maps
+#: the fixture's (x, y) so that the fixture's x still ends up as MOOSE's x, which is what
+#: PLANES checks the boundaries against.
+PLATE_VARIANTS = {
+    "xz_plane": lambda p: np.c_[p[:, 0], _zeros(p), p[:, 1]],
+    "yz_plane": lambda p: np.c_[_zeros(p), p[:, 0], p[:, 1]],
+    "mirrored_clockwise": lambda p: np.c_[p[:, 0], -p[:, 1], _zeros(p)],
+}
+
+
+class TestPlanarMeshesInAnyPlane:
+    """Audit M1: valid planar meshes used to be refused as "inverted"."""
+
+    @pytest.fixture(params=sorted(PLATE_VARIANTS))
+    def variant(self, request, tmp_path):
+        return convert.read_med(_plate_variant(tmp_path, request.param,
+                                               PLATE_VARIANTS[request.param]))
+
+    def test_converts_to_a_2d_mesh_with_its_groups(self, variant):
+        assert variant.dim == 2
+        assert variant.points.shape[1] == 2
+        names = variant.names()
+        assert names["blocks"] == ["plate"]
+        assert set(names["sidesets"]) == {"clamped", "loaded"}
+        assert names["nodesets"] == ["anchor"]
+
+    def test_every_element_is_anticlockwise(self, variant):
+        block = variant.blocks[0]
+        for row in block.connectivity:
+            area = convert._signed_measure(variant.points, row[: block.element_type.corners],
+                                           block.element_type)
+            assert area > 0.0
+
+    def test_total_area_is_kept(self, variant):
+        block = variant.blocks[0]
+        total = sum(
+            convert._signed_measure(variant.points, row[: block.element_type.corners],
+                                    block.element_type)
+            for row in block.connectivity
+        )
+        assert total == pytest.approx(EXPECTED["plate_quad4"]["volume"], rel=1e-9)
+
+    def test_boundaries_stay_on_their_edges_after_rewinding(self, variant):
+        """Re-winding renumbers sides; the sidesets must follow, not keep stale numbers."""
+        flat = [(block, row) for block in variant.blocks for row in block.connectivity]
+        for sideset in variant.sidesets:
+            axis, value = PLANES[sideset.name]
+            for element_index, side_number in sideset.pairs:
+                block, row = flat[element_index]
+                corners = row[: block.element_type.corners]
+                for local in block.element_type.sides[side_number - 1]:
+                    assert variant.points[int(corners[local])][axis] == pytest.approx(
+                        value, abs=1e-9
+                    )
+
+    def test_writes_a_valid_exodus_file(self, variant, tmp_path):
+        target = convert.write_exodus(variant, tmp_path / "plate.e")
+        with netCDF4.Dataset(str(target)) as out:
+            assert len(out.dimensions["num_dim"]) == 2
+
+    def test_a_tilted_plate_is_refused_with_the_real_reason(self, tmp_path):
+        def tilted(p):
+            return np.c_[p[:, 0], p[:, 1], 0.5 * p[:, 1]]
+
+        with pytest.raises(convert.ConversionError, match="coordinate plane"):
+            convert.read_med(_plate_variant(tmp_path, "tilted", tilted))
+
+    def test_an_xy_plate_keeps_x_and_y(self):
+        points = np.array([[0.0, 1.0, 0.0], [2.0, 3.0, 0.0]])
+        assert convert._coordinates(points, 2).tolist() == [[0.0, 1.0], [2.0, 3.0]]
+
+    def test_a_degenerate_element_is_still_refused(self):
+        quad = elements.SUPPORTED["quad"]
+        points = np.array([[0.0, 0], [1.0, 0], [2.0, 0], [3.0, 0]])
+        data = convert.MeshData(
+            points=points, dim=2,
+            blocks=[convert.ElementBlock("plate", quad, np.array([[0, 1, 2, 3]]))],
+        )
+        with pytest.raises(convert.ConversionError, match="degenerate"):
+            convert.check_orientation(data)
+
+
+class TestTwoDimensionalReversal:
+    def test_reversals_are_genuine_reorderings(self):
+        for element_type in elements.SUPPORTED.values():
+            if element_type.reversal:
+                assert element_type.dim == 2
+                assert sorted(element_type.reversal) == list(range(len(element_type.reversal)))
+
+    def test_rewinding_a_tri6_keeps_mid_edge_nodes_on_their_edges(self):
+        """The TET10 lesson applied to TRI6: corners alone would pass an area check."""
+        tri6 = elements.SUPPORTED["triangle6"]
+        corners = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]])  # clockwise
+        mids = np.array([(corners[0] + corners[1]) / 2, (corners[1] + corners[2]) / 2,
+                         (corners[2] + corners[0]) / 2])
+        points = np.vstack([corners, mids])
+        fixed = convert._rewind_clockwise(points, np.array([[0, 1, 2, 3, 4, 5]]), tri6)[0]
+        assert convert._signed_measure(points, fixed[:3], tri6) > 0.0
+        for mid_slot, (a, b) in zip((3, 4, 5), ((0, 1), (1, 2), (2, 0))):
+            expected = (points[fixed[a]] + points[fixed[b]]) / 2
+            assert points[fixed[mid_slot]] == pytest.approx(expected)
+
+
 class TestElementTypes:
     @pytest.mark.parametrize("refused", sorted(elements.REFUSED))
     def test_out_of_scope_types_fail_loudly(self, refused):
@@ -333,6 +459,76 @@ class TestGroupNamesAreCheckedOnTheConverterPath:
 
     def test_everyday_names_are_fine(self):
         convert._check_group_names(self._data(block="top", sideset="left"), Path("m.med"))
+
+
+class TestReconversionFollowsContentAndVersion:
+    """Audit R11: whether a converted mesh is current is decided by what it was made from."""
+
+    @staticmethod
+    def _sidecar(exodus):
+        import json
+
+        return json.loads(exodus.with_suffix(exodus.suffix + convert.SIDECAR_SUFFIX).read_text())
+
+    def test_the_sidecar_records_its_source_and_converter(self, tmp_path):
+        import shutil
+
+        med = tmp_path / "bar.med"
+        shutil.copyfile(FIXTURES / "bar_hex8.med", med)
+        sidecar = self._sidecar(convert.ensure_exodus(med))
+        assert sidecar["converter"] == convert.CONVERTER_VERSION
+        assert sidecar["source_sha256"] == convert.file_digest(med)
+
+    def test_an_unchanged_mesh_is_not_converted_again(self, tmp_path, monkeypatch):
+        import shutil
+
+        med = tmp_path / "bar.med"
+        shutil.copyfile(FIXTURES / "bar_hex8.med", med)
+        convert.ensure_exodus(med)
+        monkeypatch.setattr(convert, "convert", lambda *a, **k: pytest.fail("reconverted"))
+        convert.ensure_exodus(med)
+
+    def test_a_replaced_mesh_with_an_older_mtime_is_reconverted(self, tmp_path):
+        import os
+        import shutil
+
+        med = tmp_path / "mesh.med"
+        shutil.copyfile(FIXTURES / "bar_hex8.med", med)
+        exodus = convert.ensure_exodus(med)
+        assert convert.group_names(exodus)["blocks"] == ["bar"]
+
+        shutil.copyfile(FIXTURES / "plate_quad4.med", med)
+        older = exodus.stat().st_mtime - 3600
+        os.utime(med, (older, older))
+
+        convert.ensure_exodus(med)
+        assert convert.group_names(exodus)["blocks"] == ["plate"]
+
+    def test_a_mesh_from_an_older_converter_is_reconverted(self, tmp_path, monkeypatch):
+        import shutil
+
+        med = tmp_path / "bar.med"
+        shutil.copyfile(FIXTURES / "bar_hex8.med", med)
+        convert.ensure_exodus(med)
+        monkeypatch.setattr(convert, "CONVERTER_VERSION", convert.CONVERTER_VERSION + 1)
+        exodus = convert.ensure_exodus(med)
+        assert self._sidecar(exodus)["converter"] == convert.CONVERTER_VERSION
+
+    def test_a_sidecar_without_provenance_is_reconverted(self, tmp_path):
+        """Meshes converted before R11 carry no digest; they are redone once, not trusted."""
+        import json
+        import shutil
+
+        med = tmp_path / "bar.med"
+        shutil.copyfile(FIXTURES / "bar_hex8.med", med)
+        exodus = convert.ensure_exodus(med)
+        path = exodus.with_suffix(exodus.suffix + convert.SIDECAR_SUFFIX)
+        payload = json.loads(path.read_text())
+        del payload["source_sha256"], payload["converter"]
+        path.write_text(json.dumps(payload))
+
+        convert.ensure_exodus(med)
+        assert "source_sha256" in self._sidecar(exodus)
 
 
 class TestConvertEntryPoint:

@@ -103,7 +103,7 @@ def _stage_mesh(study: Study, target_dir: Path) -> None:
 
     destination = target_dir / Path(str(study.mesh["file"]))
     destination.parent.mkdir(parents=True, exist_ok=True)
-    _copy_if_newer(source, destination)
+    _copy_if_changed(source, destination)
 
     # An already-converted Exodus travels with its sidecar; without it the group names
     # are unknown on the far side and validation would silently skip.
@@ -112,12 +112,26 @@ def _stage_mesh(study: Study, target_dir: Path) -> None:
 
         sidecar = source.with_suffix(source.suffix + SIDECAR_SUFFIX)
         if sidecar.is_file():
-            _copy_if_newer(sidecar, destination.with_suffix(destination.suffix + SIDECAR_SUFFIX))
+            _copy_if_changed(
+                sidecar, destination.with_suffix(destination.suffix + SIDECAR_SUFFIX)
+            )
 
 
-def _copy_if_newer(source: Path, destination: Path) -> None:
-    """Copy only when needed, so re-running a study does not re-copy (or re-convert) a mesh."""
-    if destination.is_file() and destination.stat().st_mtime >= source.stat().st_mtime:
+def _copy_if_changed(source: Path, destination: Path) -> None:
+    """Copy unless the destination already holds the same bytes.
+
+    Content, not mtime (audit R11): a source replaced by a file with an *older* mtime used
+    to leave the stale copy in the staged study, which then solved the old mesh silently.
+    Skipping an identical copy also keeps the staged file's mtime, so nothing downstream
+    sees a change that did not happen.
+    """
+    from .mesh.convert import file_digest
+
+    if (
+        destination.is_file()
+        and destination.stat().st_size == source.stat().st_size
+        and file_digest(destination) == file_digest(source)
+    ):
         return
     shutil.copyfile(source, destination)
 

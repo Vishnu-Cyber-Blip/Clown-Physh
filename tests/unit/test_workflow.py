@@ -56,6 +56,35 @@ class TestStage:
         assert (staged / "mesh" / "plate.med").is_file()
 
 
+class TestStagingComparesContentNotTime:
+    """Audit R11: a replaced mesh with an older mtime used to leave the stale copy."""
+
+    def test_different_bytes_with_an_older_mtime_are_copied(self, tmp_path):
+        import os
+
+        source = tmp_path / "source.med"
+        destination = tmp_path / "staged.med"
+        destination.write_bytes(b"old mesh")
+        source.write_bytes(b"new mesh!")
+        older = destination.stat().st_mtime - 3600
+        os.utime(source, (older, older))
+
+        workflow._copy_if_changed(source, destination)
+        assert destination.read_bytes() == b"new mesh!"
+
+    def test_identical_bytes_are_not_copied_again(self, tmp_path):
+        import os
+
+        source = tmp_path / "source.med"
+        destination = tmp_path / "staged.med"
+        source.write_bytes(b"same mesh")
+        destination.write_bytes(b"same mesh")
+        os.utime(destination, (1000.0, 1000.0))
+
+        workflow._copy_if_changed(source, destination)
+        assert destination.stat().st_mtime == 1000.0
+
+
 class TestStageNeverWritesOutsideTheRoot:
     def test_the_target_is_checked_before_anything_is_created(self, tmp_path, monkeypatch):
         """A study named `..` used to have its study.json copied into the parent of the

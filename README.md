@@ -84,7 +84,7 @@ all. Both are recorded in [docs/decisions.md](docs/decisions.md) (D7, D8).
 | `salome_plugin/study_builder.py` — form logic, no SALOME, no Qt (D12) | ✅ done |
 | `salome_plugin/controller.py` — every button's behaviour, headlessly drivable | ✅ done |
 | `salome_plugin/group_picker.py` — SMESH meshes, groups and their Exodus roles | ✅ verified in SALOME |
-| `salome_plugin/dock.py` — five tabs: Mesh & Physics / Materials / BCs / Solver / Run | ✅ builds under real Qt |
+| `salome_plugin/dock.py` — six tabs: Mesh & Physics / Materials / BCs / Solver / Advanced / Run (Advanced added in Phase 5) | ✅ builds under real Qt |
 | `salome_plugin/paravis_loader.py` — open the result in ParaVis | ✅ `pvsimple` confirmed to resolve |
 | `env/install_plugin.sh` — registration via `salome_pluginsmanager` | ✅ entry confirmed in Tools ▸ Plugins |
 | `env/session_check.sh` — post-reboot readiness, 6 checks | ✅ 6/6 |
@@ -145,7 +145,7 @@ asserted by a test. The new dock has not yet been clicked through in the real de
 | `core/templates.py` — five templates, each solved in the container | ✅ done |
 | Transient solve (`transient_heat`) and fluid flow (`channel_flow`) | ✅ solve |
 | Finite-strain thermal expansion | ✅ enabled after a container test |
-| 563 tests (507 unit + 56 docker integration) | ✅ passing |
+| 600 tests (544 unit + 56 docker integration), after audit fixes M1, R11, G4, G6 | ✅ passing |
 | Example 06 — one SALOME test block on which all five kinds of simulation solve; viewing guide in its README | ✅ solves |
 | Dock: physics selector and forms built from the plugins (D15) | ✅ done, checked offscreen |
 | Dock: Advanced tab — any MOOSE block, forms from MOOSE's syntax | ✅ done, checked offscreen |

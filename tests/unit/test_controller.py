@@ -591,3 +591,191 @@ class TestRunGuards:
         assert not result.ok
         assert controller.submitted is None
         assert not (controller.study_dir / "runs").exists()
+
+
+class TestRunDoesNotBlockTheDock:
+    """Audit G4: with ``background=True`` the slow part of Run leaves the GUI thread."""
+
+    @staticmethod
+    def _controller(fixtures_dir, tmp_path):
+        controller = DockController(plate_form(), studies_root=tmp_path, background=True)
+        controller.inspect_mesh(plate_mesh(fixtures_dir))
+        controller.export_mesh("plate")
+        return controller
+
+    @staticmethod
+    def _gated_submit(monkeypatch, tmp_path, release, outcome=None):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        def slow_submit(study_dir, **kwargs):
+            assert release.wait(10), "the test never released the submission"
+            if isinstance(outcome, Exception):
+                raise outcome
+            return FakeSubmitted(tmp_path / "run1")
+
+        monkeypatch.setattr(controller_module.workflow, "submit", slow_submit)
+
+    @staticmethod
+    def _settle(controller):
+        import time
+
+        for _ in range(200):
+            tick = controller.poll()
+            if not tick.get("preparing"):
+                return tick
+            time.sleep(0.01)
+        raise AssertionError("preparation never finished")
+
+    def test_run_returns_before_the_submission_finishes(
+        self, fixtures_dir, tmp_path, monkeypatch
+    ):
+        import threading
+
+        release = threading.Event()
+        self._gated_submit(monkeypatch, tmp_path, release)
+        controller = self._controller(fixtures_dir, tmp_path)
+
+        result = controller.run()
+        assert result.ok, result.text
+        assert "preparing" in result.message
+        assert controller.is_running()
+        assert controller.poll()["preparing"] is True
+        assert controller.run().ok is False, "a second Run must wait for the first"
+
+        release.set()
+        tick = self._settle(controller)
+        assert tick["running"] is True
+        assert controller.submitted is not None
+
+    def test_a_failed_preparation_is_reported_by_the_summary(
+        self, fixtures_dir, tmp_path, monkeypatch
+    ):
+        import threading
+
+        release = threading.Event()
+        release.set()
+        self._gated_submit(monkeypatch, tmp_path, release, RuntimeError("MOOSE refused it"))
+        controller = self._controller(fixtures_dir, tmp_path)
+
+        assert controller.run().ok
+        tick = self._settle(controller)
+        assert tick["running"] is False
+        summary = controller.summarise()
+        assert not summary.ok
+        assert "MOOSE refused it" in summary.message
+        assert not controller.is_running()
+
+    def test_cancel_while_preparing_stops_the_job_once_it_starts(
+        self, fixtures_dir, tmp_path, monkeypatch
+    ):
+        import threading
+        import time
+
+        release = threading.Event()
+        self._gated_submit(monkeypatch, tmp_path, release)
+        controller = self._controller(fixtures_dir, tmp_path)
+
+        assert controller.run().ok
+        time.sleep(0.05)  # let the worker pick the submission up, so it cannot be dropped
+        cancelled = controller.cancel()
+        assert cancelled.ok
+        assert "as soon as it starts" in cancelled.message
+
+        release.set()
+        self._settle(controller)
+        for _ in range(200):
+            if controller.submitted.cancelled:
+                break
+            time.sleep(0.01)
+        assert controller.submitted.cancelled
+
+    def test_cancel_of_a_running_job_does_not_wait_for_docker(
+        self, fixtures_dir, tmp_path, monkeypatch
+    ):
+        import threading
+        import time
+
+        release = threading.Event()
+        release.set()
+        self._gated_submit(monkeypatch, tmp_path, release)
+        controller = self._controller(fixtures_dir, tmp_path)
+        assert controller.run().ok
+        self._settle(controller)
+
+        kill_started = threading.Event()
+        kill_may_finish = threading.Event()
+
+        def slow_kill():
+            kill_started.set()
+            kill_may_finish.wait(10)
+
+        controller.submitted.cancel = slow_kill
+        began = time.monotonic()
+        assert controller.cancel().ok
+        assert time.monotonic() - began < 1.0
+        assert kill_started.wait(5)
+        kill_may_finish.set()
+
+    def test_headless_callers_keep_the_synchronous_run(self, fixtures_dir, tmp_path, monkeypatch):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        monkeypatch.setattr(
+            controller_module.workflow,
+            "submit",
+            lambda study_dir, **kwargs: FakeSubmitted(tmp_path / "r"),
+        )
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        result = controller.run()
+        assert result.ok
+        assert controller.submitted is not None
+        assert "run_dir" in result.data
+
+
+class TestTheNameIsFixedOnceTheFolderExists:
+    """Audit G6: renaming after export used to write the new name into the old folder."""
+
+    def test_saving_under_a_new_name_is_refused(self, fixtures_dir, tmp_path):
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        folder = controller.study_dir
+        controller.form.name = "renamed_plate"
+
+        result = controller.save()
+        assert not result.ok
+        assert "New study" in result.message
+        assert not (folder / "study.json").exists()
+
+    def test_run_is_refused_the_same_way(self, fixtures_dir, tmp_path):
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        controller.form.name = "renamed_plate"
+        assert not controller.run().ok
+        assert controller.submitted is None
+
+    def test_the_original_name_still_saves(self, fixtures_dir, tmp_path):
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        assert controller.save().ok
+
+    def test_new_study_starts_a_separate_folder(self, fixtures_dir, tmp_path):
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        first = controller.study_dir
+        assert controller.has_study_folder()
+
+        assert controller.new_study().ok
+        assert not controller.has_study_folder()
+        controller.form.name = "second_plate"
+        assert controller.export_mesh("plate").ok
+        assert controller.save().ok
+        assert controller.study_dir == tmp_path / "second_plate"
+        assert controller.study_dir != first
+        assert not (first / "study.json").exists(), "the first study is left as it was"
+
+    def test_new_study_is_refused_while_a_solve_runs(self, fixtures_dir, tmp_path, monkeypatch):
+        from moosebridge.salome_plugin import controller as controller_module
+
+        monkeypatch.setattr(
+            controller_module.workflow,
+            "submit",
+            lambda study_dir, **kwargs: FakeSubmitted(tmp_path / "r"),
+        )
+        controller = _ready_controller(fixtures_dir, tmp_path)
+        assert controller.run().ok
+        assert not controller.new_study().ok

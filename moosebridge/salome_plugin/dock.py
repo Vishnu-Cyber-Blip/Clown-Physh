@@ -90,7 +90,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
         return slot
 
     class MooseBridgeDock(qt.QDockWidget):
-        """Five tabs over one controller."""
+        """Six tabs over one controller."""
 
         #: Name offered before any boundary has been chosen.
         SUGGESTED_BC_NAME = "hot"
@@ -102,7 +102,11 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
         def __init__(self, parent=None):
             super().__init__(TITLE, parent)
             self.setObjectName(OBJECT_NAME)
-            self.controller = DockController(FormState(), studies_root=studies_root)
+            # background=True: Run and Cancel do their slow part off the Qt event loop,
+            # so the panel keeps repainting — and the log keeps scrolling — meanwhile (G4).
+            self.controller = DockController(
+                FormState(), studies_root=studies_root, background=True
+            )
             self._meshes: List[Any] = []
             #: The last name this dock proposed. Lets `_on_bc_boundary_changed` tell an
             #: untouched suggestion from a name the user typed, and only replace the former.
@@ -147,7 +151,16 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
                 "Becomes the study's folder name under the studies root. No spaces — the "
                 "container command is a single string parsed by bash (D6)."
             )
-            form.addRow("Study name", self.name_edit)
+            name_row = qt.QHBoxLayout()
+            name_row.addWidget(self.name_edit, 1)
+            self.new_study_button = qt.QPushButton("New study")
+            self.new_study_button.setToolTip(
+                "Start a separate study under a new name. The name is fixed once the mesh "
+                "has been exported, because the study's folder is named after it."
+            )
+            self.new_study_button.clicked.connect(self._on_new_study)
+            name_row.addWidget(self.new_study_button)
+            form.addRow("Study name", name_row)
 
             picker = qt.QHBoxLayout()
             self.mesh_combo = qt.QComboBox()
@@ -770,8 +783,26 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
         @guarded
         def _on_export(self) -> None:
             self._sync_form()
+            # Kept on the GUI thread: ExportMED is a call on the live SMESH object, and
+            # SALOME's GUI objects are not something to drive from a worker thread.
+            self.status.setText("exporting the mesh…")
+            qt.QApplication.processEvents()
             result = self.controller.export_mesh()
             self._refresh_choices()
+            self._lock_name()
+            self._report(result)
+
+        def _lock_name(self) -> None:
+            """Fix the study name once its folder exists (audit G6)."""
+            self.name_edit.setReadOnly(self.controller.has_study_folder())
+
+        @guarded
+        def _on_new_study(self) -> None:
+            result = self.controller.new_study()
+            self._lock_name()
+            if result.ok:
+                self.paravis_button.setEnabled(False)
+                self._refresh_choices()
             self._report(result)
 
         def _bc_summary(self) -> str:
@@ -847,6 +878,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
         def _on_save(self) -> None:
             self._sync_form()
             self._report(self.controller.save())
+            self._lock_name()
 
         @guarded
         def _on_run(self) -> None:
@@ -865,6 +897,7 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
             self._report(result)
             for warning in result.warnings:
                 self.log_view.appendPlainText(f"! {warning}")
+            self._lock_name()
             if result.ok:
                 self.run_button.setEnabled(False)
                 self.cancel_button.setEnabled(True)
@@ -878,6 +911,8 @@ def build(parent: Any = None, studies_root: Optional[Path] = None) -> Any:
         @guarded
         def _on_tick(self) -> None:
             tick = self.controller.poll()
+            if tick.get("preparing"):
+                return  # the status line still says "preparing…" from Run
             if tick["new_text"]:
                 self.log_view.appendPlainText(tick["new_text"].rstrip("\n"))
             if tick["running"]:
