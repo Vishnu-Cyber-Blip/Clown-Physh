@@ -36,6 +36,10 @@ EXPECTED = {
     "transient_heat": {"T_max": 500.0, "T_min": 300.0, "T_avg": 392.06987929518},
     # Fluids, with no plugin: the Navier-Stokes Physics block in verbatim `blocks`.
     "channel_flow": {"vel_x_max": 1.457260902819, "pressure_max": 1.049172432696},
+    # The 3D counterpart. Same numbers as the test block's duct_flow case, which solves the
+    # same problem on a mesh from SMESH — agreement between the two is evidence that the
+    # mesh bridge changed nothing it should not have.
+    "duct_flow": {"vel_x_max": 1.6361221625015, "pressure_max": 6.2019125217059},
 }
 
 

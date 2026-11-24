@@ -1,0 +1,6 @@
+Steady incompressible flow through a 3D square duct (verbatim blocks, Navier-Stokes module).
+
+A 1.0 x 0.2 x 0.2 duct: uniform inflow of 1 at `left`, fixed pressure at `right`, no-slip on
+`top`, `bottom`, `front` and `back`. Density 1, viscosity 0.01 (Reynolds number 20).
+The 3D counterpart of `channel_flow`. It uses the six face names a box has, so it runs
+unchanged on the SALOME test block (tests/examples/06_test_block).

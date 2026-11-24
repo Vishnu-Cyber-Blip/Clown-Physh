@@ -703,6 +703,15 @@ The dock creates `<studies_root>/<study name>/` and exports its mesh into that f
 `mesh/` subdirectory, so `workflow.stage()` is a no-op for it. A study name with a space or
 a path separator is refused while the user is still typing it, rather than at `docker run`.
 
+## ParaVis opens a result with File ▸ Open ParaView File…
+
+SALOME's plain **File ▸ Open…** opens saved SALOME *studies* and asks for an `.hdf` file;
+it cannot open a MOOSE result. With the ParaVis module active, the File menu gains
+**Open ParaView File…** (label read from `PARAVIS/share/salome/resources/paravis/
+PARAVIS_msg_en.qm` in this 9.16 install), which opens `case_out.e` with the Exodus II
+reader. The path is the WSL one, `/mnt/d/studies/...`, because SALOME runs inside the
+distro. Found 2026-11-22 when the first manual attempt asked for `.hdf`.
+
 ## ParaVis is reached as `pvsimple` inside SALOME
 
 **`pvsimple` is the name that resolves.** Measured inside `./salome shell` on this install,

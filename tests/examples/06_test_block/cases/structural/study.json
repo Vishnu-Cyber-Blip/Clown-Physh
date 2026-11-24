@@ -1,0 +1,39 @@
+{
+  "name": "block_structural",
+  "units": "SI",
+  "mesh": { "type": "file", "dim": 3, "file": "mesh/block.med" },
+  "physics": [
+    {
+      "type": "solid_mechanics",
+      "strain": "SMALL",
+      "generate_output": ["vonmises_stress"],
+      "material": "steel",
+      "boundaries": ["left", "right"]
+    }
+  ],
+  "materials": [
+    {
+      "name": "steel",
+      "block": "block",
+      "youngs_modulus": { "value": 210000000000.0, "units": "Pa" },
+      "poissons_ratio": { "value": 0.3, "units": "-" }
+    }
+  ],
+  "bcs": [
+    { "name": "fix_x", "type": "dirichlet", "variable": "disp_x", "boundary": "left", "value": 0.0, "units": "m" },
+    { "name": "fix_y", "type": "dirichlet", "variable": "disp_y", "boundary": "left", "value": 0.0, "units": "m" },
+    { "name": "fix_z", "type": "dirichlet", "variable": "disp_z", "boundary": "left", "value": 0.0, "units": "m" },
+    { "name": "tip_load", "type": "neumann", "variable": "disp_y", "boundary": "right", "value": -1000000.0, "units": "Pa" }
+  ],
+  "executioner": {
+    "type": "Steady",
+    "solve_type": "NEWTON",
+    "petsc_options_iname": ["-pc_type"],
+    "petsc_options_value": ["lu"]
+  },
+  "postprocessors": [
+    { "name": "tip_disp_y", "type": "NodalExtremeValue", "variable": "disp_y", "value_type": "min" },
+    { "name": "vonmises_max", "type": "ElementExtremeValue", "variable": "vonmises_stress", "value_type": "max" }
+  ],
+  "outputs": { "exodus": true, "csv": true }
+}

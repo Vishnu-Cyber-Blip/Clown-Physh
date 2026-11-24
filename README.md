@@ -145,7 +145,8 @@ asserted by a test. The new dock has not yet been clicked through in the real de
 | `core/templates.py` — five templates, each solved in the container | ✅ done |
 | Transient solve (`transient_heat`) and fluid flow (`channel_flow`) | ✅ solve |
 | Finite-strain thermal expansion | ✅ enabled after a container test |
-| 550 tests (504 unit + 46 docker integration) | ✅ passing |
+| 563 tests (507 unit + 56 docker integration) | ✅ passing |
+| Example 06 — one SALOME test block on which all five kinds of simulation solve; viewing guide in its README | ✅ solves |
 | Dock: physics selector and forms built from the plugins (D15) | ✅ done, checked offscreen |
 | Dock: Advanced tab — any MOOSE block, forms from MOOSE's syntax | ✅ done, checked offscreen |
 | Click-through of the new dock in the real SALOME desktop | ⏳ needs a human at the GUI |

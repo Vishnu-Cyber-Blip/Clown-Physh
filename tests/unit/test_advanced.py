@@ -231,7 +231,7 @@ class TestThroughTheController:
 
     def test_only_block_templates_are_offered_and_one_loads(self, controller):
         names = [name for name, _summary in controller.template_choices()]
-        assert set(names) == {"transient_heat", "channel_flow"}
+        assert set(names) == {"transient_heat", "channel_flow", "duct_flow"}
 
         result = controller.load_template("channel_flow")
         assert result.ok

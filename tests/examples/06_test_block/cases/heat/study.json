@@ -1,0 +1,39 @@
+{
+  "name": "block_heat",
+  "units": "SI",
+  "mesh": { "type": "file", "dim": 3, "file": "mesh/block.med" },
+  "physics": [
+    {
+      "type": "heat_transfer",
+      "variable": "T",
+      "initial_condition": 300.0,
+      "material": "steel",
+      "boundaries": ["left", "right"]
+    }
+  ],
+  "materials": [
+    {
+      "name": "steel",
+      "block": "block",
+      "thermal_conductivity": { "value": 45.0, "units": "W/(m*K)" },
+      "specific_heat": { "value": 460.0, "units": "J/(kg*K)" },
+      "density": { "value": 7850.0, "units": "kg/m^3" }
+    }
+  ],
+  "bcs": [
+    { "name": "cold", "type": "dirichlet", "variable": "T", "boundary": "left", "value": 300.0, "units": "K" },
+    { "name": "hot", "type": "dirichlet", "variable": "T", "boundary": "right", "value": 500.0, "units": "K" }
+  ],
+  "executioner": {
+    "type": "Steady",
+    "solve_type": "NEWTON",
+    "petsc_options_iname": ["-pc_type"],
+    "petsc_options_value": ["lu"]
+  },
+  "postprocessors": [
+    { "name": "T_max", "type": "NodalExtremeValue", "variable": "T", "value_type": "max" },
+    { "name": "T_min", "type": "NodalExtremeValue", "variable": "T", "value_type": "min" },
+    { "name": "T_avg", "type": "ElementAverageValue", "variable": "T" }
+  ],
+  "outputs": { "exodus": true, "csv": true }
+}

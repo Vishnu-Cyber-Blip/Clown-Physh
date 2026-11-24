@@ -151,7 +151,7 @@ class TestTemplates:
         found = templates.list_templates()
         assert {t.name for t in found} >= {
             "plate_conduction", "cantilever_beam", "thermal_expansion_bar",
-            "transient_heat", "channel_flow",
+            "transient_heat", "channel_flow", "duct_flow",
         }
         assert all(t.summary for t in found)
 
@@ -176,6 +176,42 @@ class TestTemplates:
         b = json.loads((examples_dir / example / "study.json").read_text(encoding="utf-8"))
         a.pop("name"), b.pop("name")
         assert a == b
+
+    def test_the_test_block_cases_load_and_build(self, examples_dir, tmp_path):
+        """tests/examples/06_test_block: five studies on one SALOME mesh. Set up through
+        the block's own script, so the script is exercised too."""
+        import importlib.util
+
+        block = examples_dir / "06_test_block"
+        spec = importlib.util.spec_from_file_location("setup_cases", block / "setup_cases.py")
+        setup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup)
+
+        assert setup.case_names() == [
+            "duct_flow", "heat", "structural", "thermal_expansion", "transient_heat",
+        ]
+        from moosebridge.core import workflow
+
+        for case in setup.case_names():
+            study_dir = setup.create(case, tmp_path)
+            assert study_dir.name == f"block_{case}"
+            workflow.prepare_mesh(study_dir)  # converts block.med; names become known
+            study = Study.load(study_dir)
+            assert set(study.available_boundaries()) == {
+                "left", "right", "bottom", "top", "back", "front", "anchor",
+            }
+            hw.build(study, physics.plugins_for(study.physics))  # every plugin validates
+
+    def test_the_duct_template_is_the_block_case_on_a_generated_mesh(self, examples_dir):
+        """Same blocks, two meshes: the template must not drift from the case."""
+        template = templates.load("duct_flow")
+        case = json.loads(
+            (examples_dir / "06_test_block" / "cases" / "duct_flow" / "study.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert template.blocks == case["blocks"]
+        assert template.executioner == case["executioner"]
 
     def test_the_fluid_template_needs_no_plugin(self):
         """The point of `blocks`: physics nobody wrote a plugin for."""
