@@ -110,7 +110,7 @@ tested on its own. Only `moosebridge/salome_plugin` touches SALOME.
 ```bash
 # 1. Install SALOME 9.16 + Docker + the pinned MOOSE image  → docs/INSTALL.md
 # 2. Get Clown Physh
-git clone https://github.com/<your-account>/Clown-Physh.git
+git clone https://github.com/Vishnu-Cyber-Blip/Clown-Physh.git
 cd Clown-Physh
 # 3. Prove the chain works, headless
 python3 -m moosebridge run tests/examples/01_plate_conduction

@@ -25,7 +25,7 @@ It assumes SALOME, Docker and the MOOSE image are already installed. If not, sta
 Inside your Ubuntu / WSL2 terminal:
 
 ```bash
-git clone https://github.com/<your-account>/Clown-Physh.git
+git clone https://github.com/Vishnu-Cyber-Blip/Clown-Physh.git
 cd Clown-Physh
 python3 -m pytest tests/unit -q      # about 600 tests, ~30 s, no SALOME or Docker needed
 ```
