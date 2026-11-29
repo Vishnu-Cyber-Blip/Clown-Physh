@@ -24,7 +24,7 @@ Deliberate exceptions on C:, all small or unavoidable:
 - `C:\Users\<user>\.wslconfig` — Windows reads it only from the user profile.
 - `C:\…\Docker\wsl\disk\docker_data.vhdx` (17.4 GB) — **parked by user decision**
   (2026-11-04, *"safer to not do this right now"*). It is shared infrastructure holding
-  images from other projects and others, not just this project's
+  images from other projects, not just this project's
   `idaholab/moose`. Revisit only if C: free space drops below ~15 GB.
 - `C:\…\Docker\wsl\main\ext4.vhdx` (0.1 GB) — Docker-managed, recreated on reinstall.
 

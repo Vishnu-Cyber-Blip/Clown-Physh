@@ -113,7 +113,7 @@ MemPalace all live on D:. Anything inside the distro's ext4 is physically on D:.
 
 Docker's 17.4 GB image store remains at `C:\…\Docker\wsl\disk\docker_data.vhdx`. The user
 declined moving it on 2026-11-04 — *"safer to not do this right now"*. It is shared
-infrastructure holding other projects' images (images from other projects). Do not re-raise unless C: free space drops below about 15 GB.
+infrastructure holding other projects' images. Do not re-raise unless C: free space drops below about 15 GB.
 
 ## Docker disk image location cannot be changed on WSL 2
 

@@ -5,9 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "moosebridge"
 version = "0.1.0"
-description = "SALOME to MOOSE multiphysics workflow bridge"
+description = "Clown Physh: a free, open-source connector between SALOME and the MOOSE multiphysics solver"
 readme = "README.md"
 requires-python = ">=3.9"
+license = { text = "MIT" }
 
 # Deps stay minimal on purpose: moosebridge.core must import inside SALOME's
 # bundled Python (CLAUDE.md section 2.2). No pydantic, no heavy frameworks.
