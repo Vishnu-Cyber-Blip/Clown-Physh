@@ -13,10 +13,8 @@
   <img alt="Platform: Linux / WSL2" src="https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-lightgrey">
 </p>
 
-<!-- IMAGE SLOT: hero
-     Suggested: the wind-tunnel smoke animation, or a SALOME window with the dock open.
-     Save as docs/images/hero.gif (or .png) and replace the line below. -->
-<p align="center"><img src="docs/images/hero.gif" alt="Clown Physh: a bike frame in a virtual wind tunnel, inside SALOME" width="85%"></p>
+<p align="center"><img src="docs/images/rocket_regen_xray.png" alt="Coolant streamlines through a regeneratively cooled rocket engine, x-ray view" width="85%"><br>
+<i>A regeneratively cooled 5 kN kerosene rocket engine: RP-1 pumped through the inlet ring and 36 cooling channels, with coupled coolant flow and copper-wall heat transfer (x-ray view, streamlines coloured by speed).</i></p>
 
 ---
 
@@ -49,14 +47,13 @@ the two are joined through files and processes, never patched.
 
 ## See it work
 
-<!-- IMAGE SLOTS: replace each placeholder with an image from your own runs.
-     The expected file names are listed in docs/images/README.md. -->
-
 | | |
 |:---:|:---:|
-| <img src="docs/images/mesh_groups.png" alt="SALOME mesh with named groups" width="100%"><br>**Mesh in SALOME, with named groups**<br>*Group names become MOOSE blocks and boundaries, untouched.* | <img src="docs/images/dock.png" alt="The Clown Physh dock in SALOME" width="100%"><br>**Set up the physics in the dock**<br>*Pick groups, choose physics, then Run.* |
-| <img width="800" height="500" alt="frame_stress_three_quarter" src="https://github.com/user-attachments/assets/329c0daf-3f5c-4a9b-b0e4-30f9f5eade47" /><br>**Structural: bike frame under seat load**<br>*Von Mises stress with exaggerated deformation, in ParaVis.* | <img src="docs/images/wind_tunnel.gif" alt="Animated smoke flowing past a bike frame" width="100%"><br>**CFD: the same frame in a wind tunnel**<br>*k-ε turbulence at 100 km/h; smoke puffs at the air's own speed.* |
-| <img src="docs/images/frame_cp.png" alt="Pressure coefficient on the bike frame" width="100%"><br>**Surface pressure (Cp)**<br>*Stagnation in red, suction in blue.* | <img src="docs/images/thermal_expansion.png" alt="Coupled thermo-mechanical result" width="100%"><br>**Coupled physics**<br>*Heat conduction driving thermal expansion.* |
+| <img width="800" height="500" alt="frame_stress_three_quarter" src="https://github.com/user-attachments/assets/329c0daf-3f5c-4a9b-b0e4-30f9f5eade47" /><br>**Structural: bike frame under seat load**<br>*Von Mises stress with exaggerated deformation, in ParaVis.* | <img src="docs/images/g80_wind_tunnel.png" alt="Streamlines around a saloon car in a virtual wind tunnel" width="100%"><br>**CFD: a full-size saloon car in a virtual wind tunnel**<br>*Genesis G80 at 180 km/h with k-ε turbulence: streamlines coloured by air speed, body by surface pressure (Cp).* |
+
+<p align="center"><img src="docs/images/g80_speed_centreline.png" alt="Air speed on the centreline of a saloon car" width="50%"><br>
+<b>Air speed on the car's centreline</b><br>
+<i>Air speeds up over the roof and leaves a slow, swirling wake behind the boot.</i></p>
 
 ---
 
